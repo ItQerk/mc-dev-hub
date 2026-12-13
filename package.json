@@ -1,6 +1,6 @@
 {
   "name": "mc-dev-hub",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Server manager for Minecraft plugin developers",
   "author": "ItQerk",
   "license": "GPL-3.0-or-later",
