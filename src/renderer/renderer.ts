@@ -1,0 +1,546 @@
+import type { AppSettings, Engine, ErrorEntry, FileEntry, InstanceInfo, LangEntry, UpdateState } from '../shared/types';
+import { AUTHOR, ENGINE_LABEL, REPO_URL } from '../shared/constants';
+import { BUILD_TOOLS, BUNDLED, DOWNLOADED, type Credit } from '../shared/credits';
+import { api } from './api';
+import { $, ask, esc, guard, ico, menu, modal, toast, type IconName, type MenuItem } from './dom';
+import { lang, setStrings, t } from './i18n';
+import { kindOf, validate, type Problem } from './validate';
+
+type View = 'instance' | 'settings' | 'about';
+type Tab = 'console' | 'files' | 'errors' | 'settings';
+
+let L: InstanceInfo[] = [];
+let sel: string | null = null;
+let view: View = 'instance';
+let tab: Tab = 'console';
+let cwd = '';
+let langs: LangEntry[] = [];
+const run: Record<string, boolean> = {};
+const errOnly: Record<string, boolean> = {};
+const hist: string[] = [];
+let hi = 0;
+
+const cur = (): InstanceInfo | undefined => L.find(i => i.id === sel);
+const join = (a: string, b: string): string => (a ? a + '/' + b : b);
+const fmtSize = (n: number): string => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n > 1e3 ? (n / 1e3).toFixed(0) + ' kB' : n + ' B');
+const noEmoji = (s: string): string => s.replace(/^\S+\s/, '');
+
+api.on('progress', p => document.querySelectorAll<HTMLProgressElement>('progress.pg').forEach(e => { e.value = p; }));
+
+document.addEventListener('click', e => {
+  const el = e.target as HTMLElement;
+  if (!el.closest('.menu') && !el.closest('.more') && !el.closest('#langBtn')) document.querySelector('.menu')?.remove();
+  const a = el.closest<HTMLElement>('a.ext');
+  if (a?.dataset.url) { e.preventDefault(); const url = a.dataset.url; void guard(() => api.invoke('open:external', url))(); }
+});
+
+$('.logo').innerHTML = ico('cube', 'lg');
+$('#nw').insertAdjacentHTML('afterbegin', ico('plus'));
+
+async function loadLang(code?: string): Promise<void> {
+  const r = await api.invoke('lang:load', code);
+  setStrings(r.strings, r.code);
+  langs = r.list;
+  document.documentElement.lang = r.code;
+  $('#nw span').textContent = t('new_instance');
+  $('#secInst').textContent = t('instances');
+  $('#navSet').innerHTML = ico('sliders') + t('nav_settings');
+  $('#navAbout').innerHTML = ico('info') + t('nav_about');
+  updUI();
+}
+
+const redraw = (): void => { side(); main(); };
+
+async function refresh(): Promise<void> {
+  L = await api.invoke('list');
+  L.forEach(i => { run[i.id] = i.running; });
+  if (!L.find(i => i.id === sel)) sel = L[0]?.id ?? null;
+  redraw();
+}
+
+function side(): void {
+  $('#list').innerHTML = L.map(i => `<div class="inst ${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}"><div class="av ${i.type}">${esc(i.type[0]!.toUpperCase())}</div><div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`).join('')
+    || `<p class="mut" style="padding:10px">${t('no_instances')}</p>`;
+  $('#navSet').classList.toggle('on', view === 'settings');
+  $('#navAbout').classList.toggle('on', view === 'about');
+}
+
+$('#list').onclick = e => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('.inst');
+  if (el?.dataset.id) { sel = el.dataset.id; view = 'instance'; cwd = ''; redraw(); }
+};
+$('#nw').onclick = newInst;
+$('#navSet').onclick = () => { view = 'settings'; redraw(); };
+$('#navAbout').onclick = () => { view = 'about'; redraw(); };
+
+function main(): void {
+  if (view === 'settings') { void settingsPage(); return; }
+  if (view === 'about') { void aboutPage(); return; }
+  instanceView();
+}
+
+/* ------------------------------------------------------------ instance view */
+
+function instanceView(): void {
+  const i = cur(), m = $('#main');
+  if (!i) { m.innerHTML = `<div class="empty">${ico('cube', 'xl')}<div>${t('empty_main')}</div></div>`; return; }
+  const tabs: [Tab, string, IconName][] = [['console', 'tab_console', 'terminal'], ['files', 'tab_files', 'folder'], ['errors', 'tab_errors', 'alert'], ['settings', 'tab_settings', 'sliders']];
+  m.innerHTML = `<header><div><h2>${esc(i.name)}<span id="badge" class="pill"></span></h2>
+  <div class="meta"><span class="chip">${i.type}${i.proxy ? ' · ' + t('proxy') : ''}</span><span class="chip">${esc(i.version)}</span><span class="chip">${t('port')} ${i.port}</span></div></div>
+  <div class="tb"><button id="bStart" class="pri">${ico('play')}${noEmoji(t('btn_start'))}</button><button id="bStop">${ico('stop')}${noEmoji(t('btn_stop'))}</button><button id="bRe">${ico('restart')}${noEmoji(t('btn_restart'))}</button><span class="sep"></span>
+  ${i.proxy ? `<button id="bLink">${ico('link')}${noEmoji(t('btn_link'))}</button>` : `<button id="bDep" title="${esc(t('deploy_title'))}">${ico('upload')}${noEmoji(t('btn_deploy'))}</button><button id="bDepRe" title="${esc(t('deploy_restart_title'))}">${ico('restart')}${noEmoji(t('btn_deploy_restart'))}</button>`}
+  <button id="bBk" title="${esc(t('backup_title'))}">${ico('archive')}${noEmoji(t('btn_backup'))}</button></div></header>
+  <nav class="tabs">${tabs.map(([k, n, ic]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${ico(ic)}${t(n)}${k === 'errors' ? `<span class="cnt" id="errBadge" ${i.pluginErrors ? '' : 'hidden'}>${i.pluginErrors}</span>` : ''}</button>`).join('')}</nav>
+  <section id="body" class="${tab === 'console' ? 'fill' : ''}"></section>`;
+  badge();
+  $('#bStart').onclick = () => { void api.invoke('start', i.id); };
+  $('#bStop').onclick = () => { void api.invoke('stop', i.id); };
+  $('#bRe').onclick = () => { void api.invoke('restart', i.id); };
+  $('#bBk').onclick = () => void guard(async () => { toast(t('backup_creating')); toast(t('backup_saved', { file: await api.invoke('backup', i.id) })); })();
+  $('#bBk').oncontextmenu = e => { e.preventDefault(); void api.invoke('openbackups', i.id); };
+  if (i.proxy) $('#bLink').onclick = () => void guard(async () => toast((await api.invoke('link', i.id)).join('\n')))();
+  else {
+    $('#bDep').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); toast(t('plugin_deployed')); })();
+    $('#bDepRe').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); await api.invoke('restart', i.id); })();
+  }
+  document.querySelector<HTMLElement>('.tabs')!.onclick = e => {
+    const k = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t as Tab | undefined;
+    if (k) { tab = k; instanceView(); }
+  };
+  const views: Record<Tab, (x: InstanceInfo) => unknown> = { console: tabConsole, files: tabFiles, errors: tabErrors, settings: tabSettings };
+  void views[tab](i);
+}
+
+function badge(): void {
+  const b = document.querySelector<HTMLElement>('#badge');
+  if (!b || !sel) return;
+  const up = run[sel] === true;
+  b.innerHTML = `<span class="dot ${up ? 'up' : ''}"></span>${t(up ? 'status_running' : 'status_stopped')}`;
+  b.className = 'pill' + (up ? ' up' : '');
+}
+
+/* ------------------------------------------------------------------ console */
+
+function append(text: string): void {
+  const con = document.querySelector<HTMLElement>('#con');
+  if (!con) return;
+  const near = con.scrollHeight - con.scrollTop - con.clientHeight < 60;
+  for (const l of text.split(/(?<=\n)/)) {
+    const s = document.createElement('span');
+    s.textContent = l;
+    s.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub\])/.test(l) ? 'm' : '';
+    con.appendChild(s);
+  }
+  while (con.childElementCount > 4000) con.firstChild!.remove();
+  if (near) con.scrollTop = con.scrollHeight;
+}
+
+async function tabConsole(i: InstanceInfo): Promise<void> {
+  $('#body').innerHTML = `<div class="term"><div class="term-bar">${ico('terminal')}<span>${esc(i.name)}</span><span class="grow"></span><button id="clr" class="ghost">${ico('x')}${t('clear_view')}</button></div>
+  <pre id="con"></pre><div class="cmd">${ico('chev')}<input id="cin" placeholder="${esc(t('cmd_placeholder'))}" autocomplete="off" spellcheck="false"></div></div>`;
+  append(await api.invoke('getlog', i.id));
+  $('#con').scrollTop = 1e9;
+  const inp = $<HTMLInputElement>('#cin');
+  inp.onkeydown = e => {
+    if (e.key === 'Enter' && inp.value.trim()) { hist.push(inp.value); hi = hist.length; void api.invoke('cmd', i.id, inp.value); inp.value = ''; }
+    else if (e.key === 'ArrowUp' && hi > 0) inp.value = hist[--hi] ?? '';
+    else if (e.key === 'ArrowDown') inp.value = hist[++hi] ?? '';
+  };
+  $('#clr').onclick = () => { $('#con').innerHTML = ''; };
+  inp.focus();
+}
+
+api.on('log', (id, text) => { if (id === sel && view === 'instance' && tab === 'console') append(text); });
+api.on('status', (id, r) => { run[id] = r; side(); badge(); });
+api.on('plugin-error', (id, entry) => {
+  const i = L.find(x => x.id === id);
+  if (i && entry.source === 'plugin') {
+    i.pluginErrors++;
+    if (id === sel && view === 'instance') {
+      const b = document.querySelector<HTMLElement>('#errBadge');
+      if (b) { b.textContent = String(i.pluginErrors); b.hidden = false; }
+    }
+  }
+  if (id === sel && view === 'instance' && tab === 'errors') void tabErrors(i ?? cur()!);
+});
+
+/* -------------------------------------------------------------------- files */
+
+const extCls = (f: FileEntry): string => {
+  if (f.dir) return 'x-dir';
+  const e = f.name.split('.').pop()?.toLowerCase() ?? '';
+  return e === 'jar' ? 'x-jar' : ['yml', 'yaml', 'json', 'toml', 'properties', 'conf', 'cfg', 'ini', 'xml'].includes(e) ? 'x-cfg' : ['log', 'txt', 'md'].includes(e) ? 'x-log' : 'x-def';
+};
+
+async function filesView(i: InstanceInfo): Promise<void> {
+  let items: FileEntry[];
+  try { items = await api.invoke('ls', i.id, cwd); } catch { if (cwd) { cwd = ''; return filesView(i); } throw new Error(t('dir_read_error')); }
+  const parts = cwd ? cwd.split('/') : [];
+  $('#body').innerHTML = `<div class="fbar"><div class="crumbs">${ico('folder')}<a data-p="">${esc(i.name)}</a>${parts.map((p, k) => `<i>/</i><a data-p="${esc(parts.slice(0, k + 1).join('/'))}">${esc(p)}</a>`).join('')}</div>
+  <div class="chips">${['plugins', 'logs', 'config', 'world'].map(q => `<button class="chipb" data-q="${q}">${q}</button>`).join('')}</div>
+  <div class="acts"><button id="nf">${ico('plus')}${t('new_file').replace(/^\+\s*/, '')}</button><button id="nd">${ico('plus')}${t('new_folder').replace(/^\+\s*/, '')}</button><button id="ox">${ico('ext')}${noEmoji(t('explorer'))}</button></div></div>
+  <div class="card flush"><table class="files">${cwd ? `<tr data-up="1"><td colspan="4"><div class="fn">${ico('folder', 'x-dir')}..</div></td></tr>` : ''}${items.map(f => `<tr data-n="${esc(f.name)}" data-d="${f.dir ? 1 : ''}"><td><div class="fn">${ico(f.dir ? 'folder' : 'file', extCls(f))}<span>${esc(f.name)}</span></div></td><td>${f.dir ? '' : fmtSize(f.size)}</td><td>${new Date(f.mtime).toLocaleString(lang)}</td><td><button class="ghost icon more">${ico('more')}</button></td></tr>`).join('')}</table></div>`;
+  const b = $('#body');
+  b.onclick = e => {
+    const el = e.target as HTMLElement;
+    const a = el.closest<HTMLElement>('[data-p]');
+    if (a) { cwd = a.dataset.p ?? ''; void tabFiles(i); return; }
+    const q = el.closest<HTMLElement>('[data-q]');
+    if (q) { cwd = q.dataset.q ?? ''; void tabFiles(i); return; }
+    const mb = el.closest<HTMLElement>('.more'), tr = el.closest<HTMLTableRowElement>('tr[data-n]');
+    if (mb && tr) { const r = mb.getBoundingClientRect(); rowMenu(i, tr, r.left - 150, r.bottom + 4); }
+  };
+  b.ondblclick = e => {
+    const tr = (e.target as HTMLElement).closest<HTMLTableRowElement>('tr');
+    if (!tr) return;
+    if (tr.dataset.up) { cwd = cwd.split('/').slice(0, -1).join('/'); void tabFiles(i); return; }
+    const n = tr.dataset.n;
+    if (!n) return;
+    if (tr.dataset.d) { cwd = join(cwd, n); void tabFiles(i); } else void edit(join(cwd, n));
+  };
+  b.oncontextmenu = e => {
+    const tr = (e.target as HTMLElement).closest<HTMLTableRowElement>('tr[data-n]');
+    if (tr) { e.preventDefault(); rowMenu(i, tr, e.clientX, e.clientY); }
+  };
+  $('#nf').onclick = () => void guard(async () => { const n = await ask(t('file_name_prompt')); if (n) { await api.invoke('touch', i.id, join(cwd, n)); void tabFiles(i); } })();
+  $('#nd').onclick = () => void guard(async () => { const n = await ask(t('folder_name_prompt')); if (n) { await api.invoke('mkdir', i.id, join(cwd, n)); void tabFiles(i); } })();
+  $('#ox').onclick = () => { void api.invoke('reveal', i.id, cwd); };
+}
+const tabFiles = guard(filesView);
+
+function rowMenu(i: InstanceInfo, tr: HTMLTableRowElement, x: number, y: number): void {
+  const n = tr.dataset.n ?? '', d = !!tr.dataset.d, rel = join(cwd, n), re = (): void => { void tabFiles(i); };
+  const items: MenuItem[] = [
+    d ? { label: t('menu_open'), icon: 'folder', action: () => { cwd = rel; re(); } } : { label: t('menu_edit'), icon: 'edit', action: () => { void edit(rel); } },
+    { label: t('menu_reveal'), icon: 'ext', action: () => { void api.invoke('reveal', i.id, rel); } },
+  ];
+  if (d) items.push({ label: t('menu_zip'), icon: 'archive', action: () => void guard(async () => { await api.invoke('zip', i.id, rel); toast(t('zip_created', { name: n })); re(); })() });
+  items.push(
+    { label: t('menu_rename'), icon: 'edit', action: () => void guard(async () => { const v = await ask(t('new_name'), n); if (v && v !== n) { await api.invoke('rename', i.id, rel, v); re(); } })() },
+    { label: t('menu_delete'), icon: 'trash', danger: true, action: () => void guard(async () => { if (confirm(t('confirm_delete', { name: n }))) { await api.invoke('rm', i.id, rel); re(); } })() },
+  );
+  menu(x, y, items);
+}
+
+const edit = guard(async (rel: string): Promise<void> => {
+  const id = sel;
+  if (!id) return;
+  const text = await api.invoke('read', id, rel);
+  const kind = kindOf(rel);
+  const d = modal(`<h3>${esc(rel)}</h3><textarea spellcheck="false"></textarea>${kind ? '<div class="vbar" id="vbar"></div>' : ''}<div class="row"><button class="pri" id="es">${t('save_ctrl_s')}</button><button id="ec">${t('close')}</button></div>`);
+  d.classList.add('ed');
+  const ta = d.querySelector('textarea')!;
+  ta.value = text;
+  let problem: Problem | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const goto = (): void => {
+    const p = problem;
+    if (!p) return;
+    const lines = ta.value.split('\n');
+    let off = 0;
+    for (let k = 0; k < p.line - 1; k++) off += (lines[k]?.length ?? 0) + 1;
+    off += p.col - 1;
+    ta.focus();
+    ta.setSelectionRange(off, Math.min(off + 1, ta.value.length));
+    ta.scrollTop = Math.max(0, (p.line - 4) * 19.5);
+  };
+  const check = (): void => {
+    if (!kind) return;
+    problem = validate(kind, ta.value);
+    const bar = d.querySelector<HTMLElement>('#vbar')!;
+    if (!problem) { bar.className = 'vbar ok'; bar.innerHTML = `${ico('check')}<span class="grow">${esc(t('ed_valid', { kind }))}</span>`; return; }
+    bar.className = 'vbar bad';
+    bar.innerHTML = `${ico('alert')}<span class="grow">${esc(t('ed_invalid', { kind, line: problem.line, col: problem.col, msg: problem.message }))}</span><button id="goto" class="ghost">${t('ed_goto')}</button>`;
+    d.querySelector<HTMLElement>('#goto')!.onclick = goto;
+  };
+  const save = guard(async (): Promise<void> => {
+    if (problem && !confirm(t('ed_confirm_save'))) return;
+    await api.invoke('write', id, rel, ta.value);
+    toast(t('saved_file', { file: rel }));
+  });
+
+  d.querySelector<HTMLElement>('#es')!.onclick = () => { void save(); };
+  d.querySelector<HTMLElement>('#ec')!.onclick = () => d.close();
+  ta.oninput = () => { clearTimeout(timer); timer = setTimeout(check, 250); };
+  ta.onkeydown = e => {
+    if (e.ctrlKey && e.key === 's') { e.preventDefault(); void save(); }
+    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+  };
+  check();
+  ta.focus();
+});
+
+/* ------------------------------------------------------------------- errors */
+
+async function errorsView(i: InstanceInfo): Promise<void> {
+  const all = await api.invoke('errors:list', i.id);
+  const only = errOnly[i.id] ?? !!i.pluginJar;
+  const list: ErrorEntry[] = (only ? all.filter(e => e.source === 'plugin') : all).slice().reverse();
+  $('#body').innerHTML = `<div class="fbar"><label class="chk"><input type="checkbox" id="eonly" ${only ? 'checked' : ''}>${t('err_only_plugin')}</label><span class="grow" style="flex:1"></span>
+  <button id="eopen">${ico('folder')}${t('err_open_folder')}</button><button id="eclr" class="danger">${ico('trash')}${t('err_clear')}</button></div>
+  <p class="mut" style="margin:0">${t('err_hint')}</p>
+  <div class="errs">${list.length ? list.map(e => `<details class="err"><summary><span class="tag ${e.source}">${esc(e.plugin ?? t('err_server'))}</span><span class="msg">${esc(e.message)}</span><time>${new Date(e.time).toLocaleString(lang)}</time></summary><pre>${esc(e.lines.join('\n'))}</pre></details>`).join('') : `<p class="mut">${t('err_empty')}</p>`}</div>`;
+  $<HTMLInputElement>('#eonly').onchange = ev => { errOnly[i.id] = (ev.target as HTMLInputElement).checked; void tabErrors(i); };
+  $('#eopen').onclick = () => { void api.invoke('errors:open', i.id); };
+  $('#eclr').onclick = () => void guard(async () => {
+    if (!confirm(t('err_confirm_clear'))) return;
+    await api.invoke('errors:clear', i.id);
+    i.pluginErrors = 0;
+    const b = document.querySelector<HTMLElement>('#errBadge');
+    if (b) b.hidden = true;
+    void tabErrors(i);
+  })();
+}
+const tabErrors = guard(errorsView);
+
+/* ----------------------------------------------------- instance settings tab */
+
+function tabSettings(i: InstanceInfo): void {
+  const f = (k: 'java' | 'xms' | 'xmx' | 'customFlags' | 'debugPort' | 'pluginJar', label: string, extra = ''): string =>
+    `<label>${label}<input name="${k}" value="${esc(i[k])}" ${extra}></label>`;
+  $('#body').innerHTML = `<div class="cards">
+  <section class="card"><h4>${t('sec_java')}</h4><div class="stack">
+    <label class="chk"><input type="checkbox" name="javaAuto" ${i.javaAuto !== false ? 'checked' : ''}>${t('java_auto')}</label>
+    <small class="mut" id="jneed"></small>
+    <div class="hrow"><select id="jl"></select><button id="jr">${ico('restart')}${t('java_detect_again')}</button></div>
+    <div class="hrow"><select id="jz" style="width:92px">${[8, 11, 17, 21, 25].map(v => `<option>${v}</option>`).join('')}</select><button id="jd">${ico('upload')}${t('java_download')}</button></div>
+    <progress class="pg" value="0" max="1" hidden></progress>
+    ${f('java', t('java_manual'))}</div></section>
+  <section class="card"><h4>${t('sec_memory')}</h4><div class="grid2">
+    ${f('xms', t('xms'))}${f('xmx', t('xmx'))}
+    <label>${t('jvm_flags')}<select name="preset"><option value="aikar">Aikar's flags</option><option value="none">${t('preset_none')}</option></select></label>
+    ${f('debugPort', t('debug_port'), 'type="number"')}
+    <label class="full">${t('extra_flags')}<input name="customFlags" value="${esc(i.customFlags)}" placeholder="-Dcom.mojang.eula.agree=true"></label>
+    <label class="chk full"><input type="checkbox" name="debug" ${i.debug ? 'checked' : ''}>${t('debug')}</label></div></section>
+  ${i.proxy ? '' : `<section class="card"><h4>${t('sec_dev')}</h4><div class="stack">
+    <label>${t('plugin_jar')}<div class="hrow"><input name="pluginJar" value="${esc(i.pluginJar)}" placeholder="C:\\projects\\MyPlugin\\target\\MyPlugin.jar"><button id="pk">${ico('folder')}${t('browse')}</button></div></label>
+    <label class="chk"><input type="checkbox" name="autoDeploy" ${i.autoDeploy ? 'checked' : ''}>${t('auto_deploy')}</label></div></section>`}
+  ${i.jarSha256 ? `<section class="card"><h4>${t('sec_file')}</h4><p class="mono" style="margin:0">${esc(t(i.jarVerified ? 'file_verified' : 'file_unverified', { hash: i.jarSha256 }))}</p></section>` : ''}
+  <div class="hrow"><button id="sv" class="pri">${t('save_settings')}</button></div>
+  <p class="mut" style="margin:0">${t('settings_note')}</p>
+  <section class="card danger-card"><h4>${t('sec_danger')}</h4><button id="rm" class="danger">${ico('trash')}${t('delete_instance')}</button></section>
+  </div>`;
+  const field = (n: string): HTMLInputElement => document.querySelector<HTMLInputElement>(`#body [name=${n}]`)!;
+  $<HTMLSelectElement>('[name=preset]').value = i.preset;
+  const jl = $<HTMLSelectElement>('#jl');
+  const loadJ = guard(async (force?: boolean): Promise<void> => {
+    const l = await api.invoke('java:list', !!force);
+    jl.innerHTML = l.length
+      ? `<option value="">${esc(t('java_pick'))}</option>` + l.map(j => `<option value="${esc(j.bin)}">${esc(t('java_label', { major: j.major, kind: j.jdk ? 'JDK' : 'JRE', home: j.home }))}</option>`).join('')
+      : `<option value="">${esc(t('java_none'))}</option>`;
+  });
+  void api.invoke('java:needed', i.id).then(n => {
+    const need = document.querySelector<HTMLElement>('#jneed'), z = document.querySelector<HTMLSelectElement>('#jz');
+    if (need) need.textContent = t('java_needed', { n });
+    if (z) z.value = String(n);
+  });
+  void loadJ();
+  $('#jr').onclick = () => { void loadJ(true); };
+  jl.onchange = () => { if (jl.value) { field('java').value = jl.value; field('javaAuto').checked = false; } };
+  $('#jd').onclick = () => void guard(async () => {
+    const b = $<HTMLButtonElement>('#jd'), pg = $<HTMLProgressElement>('#body progress.pg');
+    b.disabled = true; pg.hidden = false; pg.value = 0;
+    try {
+      const bin = await api.invoke('java:install', Number($<HTMLSelectElement>('#jz').value));
+      field('java').value = bin;
+      toast(t('zulu_installed', { path: bin }));
+      await loadJ(true);
+    } finally { b.disabled = false; pg.hidden = true; }
+  })();
+  const pk = document.querySelector<HTMLElement>('#pk');
+  if (pk) pk.onclick = () => void guard(async () => { const p = await api.invoke('pickjar'); if (p) field('pluginJar').value = p; })();
+  $('#sv').onclick = () => void guard(async () => {
+    const v = (n: string): HTMLInputElement | null => document.querySelector<HTMLInputElement>(`#body [name=${n}]`);
+    await api.invoke('update', i.id, {
+      javaAuto: v('javaAuto')!.checked, java: v('java')!.value, xms: v('xms')!.value, xmx: v('xmx')!.value,
+      preset: $<HTMLSelectElement>('[name=preset]').value === 'none' ? 'none' : 'aikar',
+      customFlags: v('customFlags')!.value, debug: v('debug')!.checked, debugPort: Number(v('debugPort')!.value),
+      ...(i.proxy ? {} : { pluginJar: v('pluginJar')!.value, autoDeploy: v('autoDeploy')!.checked }),
+    });
+    toast(t('saved'));
+    L = await api.invoke('list');
+  })();
+  $('#rm').onclick = () => void guard(async () => {
+    if (confirm(t('confirm_remove', { name: i.name }))) { await api.invoke('remove', i.id); setTimeout(() => { void refresh(); }, 100); }
+  })();
+}
+
+/* --------------------------------------------------------- application pages */
+
+async function settingsPage(): Promise<void> {
+  const s: AppSettings = await api.invoke('settings:get');
+  const current = langs.find(l => l.code === lang)?.name ?? lang;
+  const row = (title: string, hint: string, control: string): string =>
+    `<div class="setrow"><div>${esc(title)}<small>${esc(hint)}</small></div><div>${control}</div></div>`;
+  $('#main').innerHTML = `<div class="page"><h1>${t('nav_settings')}</h1>
+  <section class="card"><h4>${t('set_general')}</h4>
+    ${row(t('set_language'), t('set_language_hint'), `<div class="lang-ctl"><button id="langBtn"><span>${esc(current)}</span>${ico('chevd')}</button><button id="la" class="ghost icon" title="${esc(t('lang_add'))}">${ico('plus')}</button><button id="lr" class="ghost icon" title="${esc(t('lang_reload'))}">${ico('restart')}</button><button id="lf" class="ghost icon" title="${esc(t('lang_folder'))}">${ico('folder')}</button></div>`)}
+    ${row(t('set_auto_update'), t('set_auto_update_hint'), `<input type="checkbox" id="sAuto" ${s.autoUpdate ? 'checked' : ''}>`)}
+  </section>
+  <section class="card"><h4>${t('set_security')}</h4>
+    ${row(t('set_strict'), t('set_strict_hint'), `<input type="checkbox" id="sStrict" ${s.strictChecksums ? 'checked' : ''}>`)}
+  </section>
+  <section class="card"><h4>${t('set_data')}</h4>
+    ${row(t('set_data'), t('set_data_hint'), `<button id="sData">${ico('folder')}${t('set_open_data')}</button>`)}
+  </section></div>`;
+  $('#langBtn').onclick = e => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    menu(r.left, r.bottom + 6, langs.map(l => ({
+      label: l.name, icon: l.code === lang ? 'check' : 'blank', current: l.code === lang,
+      action: () => void guard(async () => { await loadLang(l.code); redraw(); })(),
+    })));
+  };
+  $('#lr').onclick = () => void guard(async () => { await loadLang(); redraw(); })();
+  $('#lf').onclick = () => { void api.invoke('lang:folder'); };
+  $('#la').onclick = () => void guard(async () => {
+    const c = await ask(t('lang_add_prompt'));
+    if (!c) return;
+    const f = await api.invoke('lang:new', c.trim());
+    await loadLang();
+    redraw();
+    toast(t('lang_added', { file: f }));
+  })();
+  $<HTMLInputElement>('#sAuto').onchange = e => { void api.invoke('settings:set', { autoUpdate: (e.target as HTMLInputElement).checked }); };
+  $<HTMLInputElement>('#sStrict').onchange = e => { void api.invoke('settings:set', { strictChecksums: (e.target as HTMLInputElement).checked }); };
+  $('#sData').onclick = () => { void api.invoke('data:open'); };
+}
+
+const creditList = (list: Credit[]): string => `<ul class="clist">${list.map(c => `<li><span><a class="ext" data-url="${esc(c.url)}">${esc(c.name)}</a>${c.note ? `<small>${esc(c.note)}</small>` : ''}</span><small>${esc(c.license ?? '')}</small></li>`).join('')}</ul>`;
+
+async function aboutPage(): Promise<void> {
+  const v = await api.invoke('app:version');
+  $('#main').innerHTML = `<div class="page"><h1>${t('nav_about')}</h1>
+  <section class="card"><div class="setrow" style="border:0;padding:0"><div><b style="font-size:17px">MC Dev Hub</b><small>${esc(t('about_version', { version: v.version }))}</small></div>
+    <a class="ext" data-url="${esc(REPO_URL)}">${ico('ext')} ${t('about_repo')}</a></div></section>
+  <section class="card"><h4>${t('about_author')}</h4><div class="people" id="author"></div></section>
+  <section class="card"><h4>${t('about_contributors')}</h4><div class="people" id="people"><span class="mut">${t('about_contrib_loading')}</span></div></section>
+  <section class="card"><h4>${t('about_sources')}</h4><p class="mut" style="margin-top:0">${t('about_assets')}</p>
+    <h4>${t('about_bundled')}</h4>${creditList(BUNDLED)}
+    <h4 style="margin-top:16px">${t('about_tools')}</h4>${creditList(BUILD_TOOLS)}
+    <h4 style="margin-top:16px">${t('about_downloaded')}</h4>${creditList(DOWNLOADED)}</section>
+  <section class="card"><p class="mut" style="margin:0 0 8px">${t('about_disclaimer')}</p><p class="mut" style="margin:0">${t('about_license')}</p></section></div>`;
+  const person = (login: string, url: string, avatar: string | null, sub: string): string =>
+    `<div class="person">${avatar ? `<img src="${esc(avatar)}" alt="" width="38" height="38">` : `<div class="ph">${esc(login[0]!.toUpperCase())}</div>`}<div><a class="ext" data-url="${esc(url)}">${esc(login)}</a><small>${esc(sub)}</small></div></div>`;
+  $('#author').innerHTML = person(AUTHOR.name, AUTHOR.url, null, 'GitHub');
+  const res = await api.invoke('about:contributors');
+  if (view !== 'about') return;
+  const box = document.querySelector<HTMLElement>('#people');
+  if (!box) return;
+  const me = res.list.find(c => c.login.toLowerCase() === AUTHOR.name.toLowerCase());
+  if (me) $('#author').innerHTML = person(me.login, me.url, me.avatar + (me.avatar.includes('?') ? '&' : '?') + 's=76', `${me.contributions} commits`);
+  const others = res.list.filter(c => c !== me);
+  box.innerHTML = !res.ok ? `<span class="mut">${t('about_contrib_fail')}</span>`
+    : others.length ? others.map(c => person(c.login, c.url, c.avatar + (c.avatar.includes('?') ? '&' : '?') + 's=76', `${c.contributions} commits`)).join('')
+    : `<span class="mut">${t('about_contrib_none')}</span>`;
+}
+
+/* ------------------------------------------------------------ new instance */
+
+function newInst(): void {
+  const engines: Engine[] = ['paper', 'purpur', 'folia', 'velocity', 'bungeecord'];
+  const d = modal(`<h3>${t('ni_title')}</h3><div class="grid">
+    <label>${t('ni_name')}<input id="n" autofocus></label>
+    <label>${t('ni_engine')}<select id="t">${engines.map(e => `<option value="${e}">${ENGINE_LABEL[e]}${e === 'velocity' || e === 'bungeecord' ? ` (${t('proxy')})` : ''}</option>`).join('')}</select></label>
+    <label>${t('ni_version')}<select id="v"></select></label>
+    <label class="chk"><input type="checkbox" id="eula"><span>${t('eula_accept')} <a class="ext" data-url="https://aka.ms/MinecraftEULA">${t('eula_link')}</a> ${t('eula_note')}</span></label>
+    <progress class="pg" id="pg" value="0" max="1" hidden></progress></div>
+    <div class="row"><button class="pri" id="ok">${t('ni_create')}</button><button id="cx">${t('cancel')}</button></div>`);
+  const name = d.querySelector<HTMLInputElement>('#n')!, ty = d.querySelector<HTMLSelectElement>('#t')!, v = d.querySelector<HTMLSelectElement>('#v')!;
+  const hint = (): void => { name.placeholder = t('ni_name_default', { name: `${ENGINE_LABEL[ty.value as Engine]}-${v.value}` }); };
+  const loadV = async (): Promise<void> => {
+    v.innerHTML = `<option>${t('ni_loading')}</option>`;
+    hint();
+    try { v.innerHTML = (await api.invoke('versions', ty.value as Engine)).map(x => `<option>${esc(x)}</option>`).join(''); }
+    catch (e) { v.innerHTML = ''; toast(t('ni_versions_fail', { err: e instanceof Error ? e.message : String(e) })); }
+    hint();
+  };
+  ty.onchange = () => { void loadV(); };
+  v.onchange = hint;
+  void loadV();
+  d.querySelector<HTMLElement>('#cx')!.onclick = () => d.close();
+  const ok = d.querySelector<HTMLButtonElement>('#ok')!;
+  ok.onclick = () => void guard(async () => {
+    const proxy = ty.value === 'velocity' || ty.value === 'bungeecord';
+    if (!proxy && !d.querySelector<HTMLInputElement>('#eula')!.checked) { toast(t('eula_required')); return; }
+    d.querySelector<HTMLElement>('#pg')!.hidden = false;
+    ok.disabled = true;
+    try {
+      const i = await api.invoke('create', { name: name.value, type: ty.value as Engine, version: v.value });
+      sel = i.id; view = 'instance'; d.close(); await refresh();
+    } catch (e) { ok.disabled = false; throw e; }
+  })();
+}
+
+/* ------------------------------------------------------------------ updates */
+
+type UiUpdate = UpdateState | { state: 'idle' };
+let appVer = '';
+let upd: UiUpdate = { state: 'idle' };
+let manualCheck = false;
+
+function updUI(): void {
+  const e = document.querySelector<HTMLElement>('#upd');
+  if (!e) return;
+  const s = upd;
+  const ver = `<div class="ver"><span>MC Dev Hub v${esc(appVer)}</span><button id="uc" class="ghost icon" title="${esc(t('update_check'))}">${ico('restart')}</button></div>`;
+  e.innerHTML = s.state === 'checking' ? `<div class="ver"><span>${t('update_checking')}</span></div>`
+    : s.state === 'verifying' ? `<div class="ver"><span>${t('update_verifying')}</span></div>`
+    : s.state === 'available' ? `<div class="updcard"><b>${t('update_available', { version: s.version })}</b><button id="ud" class="pri">${ico('upload')}${t('update_download')}</button></div>`
+    : s.state === 'downloading' ? `<div class="updcard"><b>${t('update_downloading', { percent: s.percent })}</b><progress value="${s.percent}" max="100"></progress></div>`
+    : s.state === 'ready' ? `<div class="updcard"><b>${t('update_ready', { version: s.version })}</b><small>${t('update_stopping')}</small><button id="ui" class="pri">${ico('restart')}${t('update_install')}</button></div>`
+    : ver;
+}
+$('#upd').onclick = e => {
+  const el = e.target as HTMLElement;
+  if (el.closest('#uc')) { manualCheck = true; upd = { state: 'checking' }; updUI(); void api.invoke('update:check'); }
+  else if (el.closest('#ud')) void api.invoke('update:download');
+  else if (el.closest('#ui')) void guard(() => api.invoke('update:install'))();
+};
+api.on('update', s => {
+  if (s.state === 'none') { if (manualCheck) toast(t('update_uptodate')); upd = { state: 'idle' }; manualCheck = false; }
+  else if (s.state === 'error') {
+    if (manualCheck || s.verify) toast(t(s.verify ? 'update_verify_failed' : 'update_error', { msg: s.message }));
+    upd = { state: 'idle' }; manualCheck = false;
+  }
+  else if (s.state === 'dev') { toast(t('update_dev')); upd = { state: 'idle' }; manualCheck = false; }
+  else { upd = s; if (s.state !== 'checking') manualCheck = false; }
+  updUI();
+});
+void api.invoke('app:version').then(v => { appVer = v.version; updUI(); });
+
+/* -------------------------------------------------------- dropping files in */
+
+let dragDepth = 0;
+const hasFiles = (e: DragEvent): boolean => [...(e.dataTransfer?.types ?? [])].includes('Files');
+const dropTarget = (): string => (view === 'instance' && tab === 'files' ? cwd : 'plugins');
+
+addEventListener('dragenter', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  const i = cur(), o = $('#drop');
+  o.innerHTML = ico('upload', 'xl') + `<div>${esc(i ? t('drop_to', { path: `${i.name}/${dropTarget()}` }) : t('drop_need_instance'))}</div>`;
+  o.style.display = 'flex';
+});
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('dragleave', e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('#drop').style.display = 'none'; } });
+addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $('#drop').style.display = 'none';
+  void guard(async () => {
+    const i = cur();
+    if (!i || view !== 'instance') { toast(t('drop_need_instance')); return; }
+    const paths = Array.from(e.dataTransfer?.files ?? []).map(f => api.pathFor(f)).filter(Boolean);
+    if (!paths.length) { toast(t('drop_no_paths')); return; }
+    if (tab !== 'files' && !paths.every(p => /\.jar$/i.test(p))) { toast(t('drop_jar_only')); return; }
+    const target = dropTarget(), res = await api.invoke('import', i.id, target, paths);
+    if (res.ok.length) toast(t('drop_copied', { dest: target || '/', names: res.ok.join(', ') }) + (run[i.id] && target === 'plugins' ? '\n' + t('drop_restart') : ''));
+    if (res.bad.length) toast(t('drop_error', { list: res.bad.join(', ') }));
+    if (tab === 'files') void tabFiles(i);
+  })();
+});
+
+void loadLang().then(refresh);
