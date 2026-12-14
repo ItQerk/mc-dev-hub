@@ -43,7 +43,7 @@ async function loadLang(code?: string): Promise<void> {
   setStrings(r.strings, r.code);
   langs = r.list;
   document.documentElement.lang = r.code;
-  $('#nw span').textContent = t('new_instance');
+  $('#nw span').textContent = t('new_instance').replace(/^\+\s*/, '');
   $('#secInst').textContent = t('instances');
   $('#navSet').innerHTML = ico('sliders') + t('nav_settings');
   $('#navAbout').innerHTML = ico('info') + t('nav_about');
@@ -96,7 +96,7 @@ function instanceView(): void {
   ${i.proxy ? `<button id="bLink">${ico('link')}${noEmoji(t('btn_link'))}</button>` : `<button id="bDep" title="${esc(t('deploy_title'))}">${ico('upload')}${noEmoji(t('btn_deploy'))}</button><button id="bDepRe" title="${esc(t('deploy_restart_title'))}">${ico('restart')}${noEmoji(t('btn_deploy_restart'))}</button>`}
   <button id="bBk" title="${esc(t('backup_title'))}">${ico('archive')}${noEmoji(t('btn_backup'))}</button></div></header>
   <nav class="tabs">${tabs.map(([k, n, ic]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${ico(ic)}${t(n)}${k === 'errors' ? `<span class="cnt" id="errBadge" ${i.pluginErrors ? '' : 'hidden'}>${i.pluginErrors}</span>` : ''}</button>`).join('')}</nav>
-  <section id="body" class="${tab === 'console' ? 'fill' : ''}"></section>`;
+  <section id="body" class="${tab === 'console' || tab === 'files' ? 'fill' : ''}"></section>`;
   badge();
   $('#bStart').onclick = () => { void api.invoke('start', i.id); };
   $('#bStop').onclick = () => { void api.invoke('stop', i.id); };
@@ -483,7 +483,7 @@ async function aboutPage(): Promise<void> {
   const others = res.list.filter(c => c !== me);
   box.innerHTML = !res.ok ? `<span class="mut">${t('about_contrib_fail')}</span>`
     : others.length ? others.map(c => person(c.login, c.url, c.avatar + (c.avatar.includes('?') ? '&' : '?') + 's=76', `${c.contributions} commits`)).join('')
-    : `<span class="mut">${t('about_contrib_none')}</span>`;
+      : `<span class="mut">${t('about_contrib_none')}</span>`;
 }
 
 function confirmEngineUpdate(name: string): Promise<{ backup: boolean } | null> {
@@ -589,10 +589,10 @@ function updUI(): void {
   const ver = `<div class="ver"><span>MC Dev Hub v${esc(appVer)}</span><button id="uc" class="ghost icon" title="${esc(t('update_check'))}">${ico('restart')}</button></div>`;
   e.innerHTML = s.state === 'checking' ? `<div class="ver"><span>${t('update_checking')}</span></div>`
     : s.state === 'verifying' ? `<div class="ver"><span>${t('update_verifying')}</span></div>`
-    : s.state === 'available' ? `<div class="updcard"><b>${t('update_available', { version: s.version })}</b><button id="ud" class="pri">${ico('upload')}${t('update_download')}</button></div>`
-    : s.state === 'downloading' ? `<div class="updcard"><b>${t('update_downloading', { percent: s.percent })}</b><progress value="${s.percent}" max="100"></progress></div>`
-    : s.state === 'ready' ? `<div class="updcard"><b>${t('update_ready', { version: s.version })}</b><small>${t('update_stopping')}</small><button id="ui" class="pri">${ico('restart')}${t('update_install')}</button></div>`
-    : ver;
+      : s.state === 'available' ? `<div class="updcard"><b>${t('update_available', { version: s.version })}</b><button id="ud" class="pri">${ico('upload')}${t('update_download')}</button></div>`
+        : s.state === 'downloading' ? `<div class="updcard"><b>${t('update_downloading', { percent: s.percent })}</b><progress value="${s.percent}" max="100"></progress></div>`
+          : s.state === 'ready' ? `<div class="updcard"><b>${t('update_ready', { version: s.version })}</b><small>${t('update_stopping')}</small><button id="ui" class="pri">${ico('restart')}${t('update_install')}</button></div>`
+            : ver;
 }
 $('#upd').onclick = e => {
   const el = e.target as HTMLElement;

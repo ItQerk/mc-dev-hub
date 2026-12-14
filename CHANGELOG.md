@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The file list in the **Files** tab now scrolls when it has more entries than fit in the window.
+- The **New instance** button no longer shows a doubled plus sign.
+
 ## [2.2.0] - 2026-12-14
 
 ### Added
