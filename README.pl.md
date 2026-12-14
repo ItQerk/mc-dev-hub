@@ -21,6 +21,7 @@ npm run pack      # szybki test (dist/win-unpacked)
 npm run dist      # instalator w dist/
 npm version patch
 git push --follow-tags   # GitHub Actions zbuduje i opublikuje wydanie z SHA256SUMS.txt
+# wcześniej opisz zmiany w CHANGELOG.md pod nagłówkiem [Unreleased] - przy wydaniu trafią do nowej wersji
 # albo bez terminala: Actions -> Release -> Run workflow (patch/minor/major)
 ```
 

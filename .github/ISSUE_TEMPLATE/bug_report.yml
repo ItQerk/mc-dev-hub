@@ -1,0 +1,33 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MC Dev Hub version
+      description: Shown in the bottom left corner of the app.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and Java version
+  - type: input
+    id: engine
+    attributes:
+      label: Server engine and Minecraft version
+      placeholder: Paper 1.21.8
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output or error log
+      description: Remove anything private before pasting.
+      render: text

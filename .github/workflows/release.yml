@@ -58,6 +58,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          node scripts/release-notes.mjs "$v" > notes.md
+          gh release edit "v$v" --notes-file notes.md
+
       - name: Publish SHA-256 checksums
         shell: pwsh
         env:

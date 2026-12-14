@@ -15,7 +15,9 @@
     "start": "npm run build && electron .",
     "pack": "npm run build && electron-builder --win --dir",
     "dist": "npm run build && electron-builder --win --publish never",
-    "release": "npm run build && electron-builder --win --publish always"
+    "release": "npm run build && electron-builder --win --publish always",
+    "preversion": "node scripts/stamp-changelog.mjs --check",
+    "version": "node scripts/stamp-changelog.mjs && git add CHANGELOG.md"
   },
   "dependencies": {
     "archiver": "^7.0.1",

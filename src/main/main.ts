@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import archiver from 'archiver';
 import type { AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
-import type { AppSettings, ContributorsResult, Engine, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
+import type { AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
 import { ENGINE_LABEL, REPO_NAME, REPO_OWNER } from '../shared/constants';
 import { ErrorTracker } from './errors';
 import { cleanEnv, isDownloadAllowed, isExternalAllowed, newHash, parseDigest, parseSums, sha256File, type Expected } from './security';
@@ -113,8 +113,8 @@ let STR: Record<string, string> | null = null;
  */
 const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)\}/g, (_, n: string) => String(v[n] ?? '')); };
 function handle<K extends keyof InvokeMap>(
-    channel: K,
-    fn: (...args: InvokeMap[K][0]) => InvokeMap[K][1] | Promise<InvokeMap[K][1]>,
+  channel: K,
+  fn: (...args: InvokeMap[K][0]) => InvokeMap[K][1] | Promise<InvokeMap[K][1]>,
 ): void {
   ipcMain.handle(channel, (_event, ...args) => fn(...(args as InvokeMap[K][0])));
 }
@@ -135,6 +135,7 @@ handle('settings:get', () => settings);
 handle('settings:set', (patch) => {
   if (typeof patch.autoUpdate === 'boolean') settings.autoUpdate = patch.autoUpdate;
   if (typeof patch.strictChecksums === 'boolean') settings.strictChecksums = patch.strictChecksums;
+  if (typeof patch.lastSeenVersion === 'string') settings.lastSeenVersion = patch.lastSeenVersion;
   saveSettings();
   return settings;
 });
@@ -174,7 +175,7 @@ handle('versions', async (type) => {
   else { const d = await jget(FILL + type); v = Array.isArray(d.versions) ? d.versions : (Object.values(d.versions) as string[][]).flat(); }
   return v.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
 });
-interface Source { url: string; expected: Expected | null }
+interface Source { url: string; expected: Expected | null; build: string; channel?: string }
 interface DownloadResult { sha256: string; verified: boolean }
 
 const safeHost = (u: string): string => { try { return new URL(u).hostname; } catch { return u; } };
@@ -187,23 +188,31 @@ async function jarSource(type: Engine, ver: string): Promise<Source> {
   if (type === 'bungeecord') {
     const base = 'https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/';
     let expected: Expected | null = null;
+    let build = 'latest';
     try {
-      const j = await jget(base + 'api/json?tree=fingerprint[fileName,hash]');
+      const j = await jget(base + 'api/json?tree=number,fingerprint[fileName,hash]');
+      if (j.number !== undefined) build = String(j.number);
       const fp = (j.fingerprint as { fileName: string; hash: string }[] | undefined)?.find(f => f.fileName === 'BungeeCord.jar');
       if (fp && isHex(fp.hash, 32)) expected = { algo: 'md5', hex: fp.hash.toLowerCase() };
     } catch { /* the CI does not publish a fingerprint */ }
-    return { url: base + 'artifact/bootstrap/target/BungeeCord.jar', expected };
+    return { url: base + 'artifact/bootstrap/target/BungeeCord.jar', expected, build };
   }
   if (type === 'purpur') {
     const b = await jget(`https://api.purpurmc.org/v2/purpur/${ver}/latest`);
     return {
       url: `https://api.purpurmc.org/v2/purpur/${ver}/${b.build}/download`,
       expected: isHex(b.md5, 32) ? { algo: 'md5', hex: String(b.md5).toLowerCase() } : null,
+      build: String(b.build),
     };
   }
   const b = await jget(`${FILL}${type}/versions/${ver}/builds/latest`);
   const d = b.downloads['server:default'];
-  return { url: d.url, expected: isHex(d.checksums?.sha256, 64) ? { algo: 'sha256', hex: String(d.checksums.sha256).toLowerCase() } : null };
+  return {
+    url: d.url,
+    expected: isHex(d.checksums?.sha256, 64) ? { algo: 'sha256', hex: String(d.checksums.sha256).toLowerCase() } : null,
+    build: String(b.id),
+    channel: typeof b.channel === 'string' ? b.channel : undefined,
+  };
 }
 
 /**
@@ -265,7 +274,7 @@ handle('create', async (o) => {
   try {
     const src = await jarSource(o.type, o.version);
     const res = await download(src.url, path.join(d, 'server.jar'), src.expected, `${label} ${o.version}`);
-    inst.jarSha256 = res.sha256; inst.jarVerified = res.verified;
+    inst.jarSha256 = res.sha256; inst.jarVerified = res.verified; inst.build = src.build;
     reportChecksum(inst.id, `${label} ${o.version}`, res, src.expected);
   } catch (e) { await fsp.rm(d, { recursive: true, force: true }); throw e; }
   if (!proxy) {
@@ -275,6 +284,47 @@ handle('create', async (o) => {
   }
   instances.push(inst); save(); return inst;
 });
+handle('engine:check', async (id): Promise<EngineCheck> => {
+  const inst = get(id);
+  const src = await jarSource(inst.type, inst.version);
+  let current = inst.build ?? null;
+  if (!current && src.expected?.algo === 'sha256' && inst.jarSha256 === src.expected.hex) { inst.build = current = src.build; save(); }
+  return {
+    current, latest: src.build, channel: src.channel, available: current !== src.build, unknown: current === null,
+    canRollback: !!inst.prev && exists(path.join(dir(inst), 'server.jar.bak')),
+  };
+});
+
+handle('engine:update', async (id) => {
+  const inst = get(id);
+  if (procs[id] || starting[id]) throw new Error(tr('m_engine_running'));
+  const label = `${ENGINE_LABEL[inst.type]} ${inst.version}`;
+  const src = await jarSource(inst.type, inst.version);
+  const jar = path.join(dir(inst), 'server.jar'), next = jar + '.new', bak = jar + '.bak';
+  const res = await download(src.url, next, src.expected, label);
+  reportChecksum(id, label, res, src.expected);
+  await fsp.rm(bak, { force: true });
+  if (exists(jar)) await fsp.rename(jar, bak);
+  await fsp.rename(next, jar);
+  inst.prev = { build: inst.build, sha256: inst.jarSha256, verified: inst.jarVerified };
+  inst.build = src.build; inst.jarSha256 = res.sha256; inst.jarVerified = res.verified;
+  save();
+  log(id, `[MCDevHub] ${tr('m_engine_updated', { name: label, from: inst.prev.build ?? '?', to: src.build })}\n`);
+  return src.build;
+});
+
+handle('engine:rollback', async (id) => {
+  const inst = get(id);
+  if (procs[id] || starting[id]) throw new Error(tr('m_engine_running'));
+  const jar = path.join(dir(inst), 'server.jar'), bak = jar + '.bak', tmp = jar + '.swap';
+  if (!inst.prev || !exists(bak)) throw new Error(tr('m_no_backup_jar'));
+  await fsp.rename(jar, tmp); await fsp.rename(bak, jar); await fsp.rename(tmp, bak);
+  const now = { build: inst.build, sha256: inst.jarSha256, verified: inst.jarVerified };
+  inst.build = inst.prev.build; inst.jarSha256 = inst.prev.sha256; inst.jarVerified = inst.prev.verified; inst.prev = now;
+  save();
+  log(id, `[MCDevHub] ${tr('m_engine_rolled_back', { build: inst.build ?? '?' })}\n`);
+});
+
 handle('update', (id, patch) => {
   const inst = get(id);
   if (patch.xms !== undefined && !/^\d{1,5}[kKmMgG]$/.test(patch.xms)) throw new Error('Invalid Xms');
@@ -398,7 +448,7 @@ async function installZulu(major: number, logId?: string): Promise<string> {
   const res = await download(pkg.download_url, file, expected, `Zulu JDK ${major}`);
   reportChecksum(logId, `Zulu JDK ${major}`, res, expected);
   await new Promise<void>((res, rej) => spawn('tar', ['-xf', file, '-C', base]).on('error', rej)
-      .on('close', c => c ? rej(new Error(tr('m_untar_fail'))) : res()));
+    .on('close', c => c ? rej(new Error(tr('m_untar_fail'))) : res()));
   await fsp.rm(file, { force: true }); jcache = null;
   const home = findHome(base, 5); if (!home) throw new Error(tr('m_java_missing_archive'));
   return javaBin(home);
@@ -592,13 +642,13 @@ handle('about:contributors', async () => {
   if (contribCache && Date.now() - contribCache.t < 3_600_000) return contribCache.v;
   try {
     const r = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contributors?per_page=50`,
-        { headers: { 'User-Agent': 'MCDevHub', Accept: 'application/vnd.github+json' } });
+      { headers: { 'User-Agent': 'MCDevHub', Accept: 'application/vnd.github+json' } });
     if (!r.ok) throw new Error(String(r.status));
     const j = (await r.json()) as { login: string; html_url: string; avatar_url: string; contributions: number; type: string }[];
     const v: ContributorsResult = {
       ok: true,
       list: j.filter(c => c.type === 'User' && c.html_url.startsWith('https://github.com/') && c.avatar_url.startsWith('https://avatars.githubusercontent.com/'))
-          .map(c => ({ login: c.login, url: c.html_url, avatar: c.avatar_url, contributions: c.contributions })),
+        .map(c => ({ login: c.login, url: c.html_url, avatar: c.avatar_url, contributions: c.contributions })),
     };
     contribCache = { t: Date.now(), v };
     return v;
@@ -612,7 +662,7 @@ const updater = autoUpdater;
 
 /** Updates need app-update.yml, which only installer builds contain (`npm run dist`), not `--dir` builds. */
 const canUpdate = (): boolean =>
-    app.isPackaged && !!updater && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+  app.isPackaged && !!updater && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
 let verifiedUpdate = false;
 
 const GH_HEADERS = { 'User-Agent': 'MCDevHub', Accept: 'application/vnd.github+json' };
@@ -652,11 +702,12 @@ if (updater) {
     verifiedUpdate = false;
     upd({ state: 'verifying' });
     verifyUpdate(e.version, e.downloadedFile)
-        .then(() => { verifiedUpdate = true; upd({ state: 'ready', version: e.version }); })
-        .catch(err => upd({ state: 'error', message: errMsg(err), verify: true }));
+      .then(() => { verifiedUpdate = true; upd({ state: 'ready', version: e.version }); })
+      .catch(err => upd({ state: 'error', message: errMsg(err), verify: true }));
   });
   updater.on('error', e => upd({ state: 'error', message: errMsg(e).split('\n')[0] ?? '' }));
 }
+handle('changelog:get', () => { try { return fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch { return ''; } });
 handle('app:version', () => ({ version: app.getVersion(), packaged: app.isPackaged }));
 handle('update:check', async () => {
   if (!canUpdate() || !updater) { upd({ state: 'dev' }); return; }

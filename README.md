@@ -14,6 +14,8 @@ instances (Paper, Purpur, Folia) and proxies (Velocity, BungeeCord) side by side
 - Editor with live syntax checking for `.yml`/`.yaml` and `.json`.
 - Error tracking: errors and stack traces from the server output are attributed to your plugin (by its
   `plugin.yml` name, jar name or package) and saved to `~/MCDevHub/error-logs/<instance>/`.
+- Update the engine to the newest build of the same Minecraft version, with backup and rollback.
+- Changelog inside the app and a "What's new" dialog after updates.
 - Plugin deploy (copy or auto-copy your build, restart), backups, Aikar's flags, remote debug port.
 - Automatic Java detection or download of Zulu JDK.
 - Languages: English and Polish, add your own from Settings.
@@ -38,6 +40,10 @@ IPC channels are typed in `src/shared/types.ts` (`InvokeMap`, `EventMap`).
 npm run pack       # unpacked app in dist/win-unpacked
 npm run dist       # installer in dist/
 ```
+
+Before releasing, describe the changes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md). On release the entries are
+moved to the new version automatically (`npm version` runs `scripts/stamp-changelog.mjs`; a release with an empty
+Unreleased section is refused), shown inside the app, and used as the GitHub release description.
 
 Releases are automated by `.github/workflows/release.yml`. Either click **Actions -> Release -> Run workflow**
 (choose patch, minor or major: the version is bumped, committed and tagged for you), or do it locally:

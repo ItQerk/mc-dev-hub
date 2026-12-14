@@ -15,3 +15,4 @@ await build({
 
 cpSync('src/renderer/index.html', 'out/index.html');
 cpSync('lang', 'out/lang', { recursive: true });
+cpSync('CHANGELOG.md', 'out/CHANGELOG.md');

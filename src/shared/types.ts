@@ -25,6 +25,10 @@ export interface Instance {
   jarSha256?: string;
   /** Whether the download was verified against a checksum published by the provider */
   jarVerified?: boolean;
+  /** Build number of the installed engine jar, when known */
+  build?: string;
+  /** The previous jar kept as server.jar.bak after an engine update */
+  prev?: { build?: string; sha256?: string; verified?: boolean };
 }
 
 export interface InstanceInfo extends Instance {
@@ -37,6 +41,8 @@ export interface AppSettings {
   lang?: string;
   autoUpdate: boolean;
   strictChecksums: boolean;
+  /** App version the "What's new" dialog was last shown for */
+  lastSeenVersion?: string;
 }
 
 export interface ErrorEntry {
@@ -61,6 +67,17 @@ export interface Contributor {
 export interface ContributorsResult {
   ok: boolean;
   list: Contributor[];
+}
+
+export interface EngineCheck {
+  current: string | null;
+  latest: string;
+  /** Release channel reported by the provider (e.g. STABLE, BETA) */
+  channel?: string;
+  available: boolean;
+  /** The installed build is not known (instance created by an older app version) */
+  unknown: boolean;
+  canRollback: boolean;
 }
 
 export interface JavaInfo {
@@ -143,6 +160,10 @@ export interface InvokeMap {
   'about:contributors': [[], ContributorsResult];
   'open:external': [[url: string], void];
   'data:open': [[], void];
+  'engine:check': [[id: string], EngineCheck];
+  'engine:update': [[id: string], string];
+  'engine:rollback': [[id: string], void];
+  'changelog:get': [[], string];
   'errors:list': [[id: string], ErrorEntry[]];
   'errors:clear': [[id: string], void];
   'errors:open': [[id: string], void];

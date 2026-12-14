@@ -1,4 +1,5 @@
 import type { AppSettings, Engine, ErrorEntry, FileEntry, InstanceInfo, LangEntry, UpdateState } from '../shared/types';
+import { parseChangelog, type ChangelogRelease } from '../shared/changelog';
 import { AUTHOR, ENGINE_LABEL, REPO_URL } from '../shared/constants';
 import { BUILD_TOOLS, BUNDLED, DOWNLOADED, type Credit } from '../shared/credits';
 import { api } from './api';
@@ -6,7 +7,7 @@ import { $, ask, esc, guard, ico, menu, modal, toast, type IconName, type MenuIt
 import { lang, setStrings, t } from './i18n';
 import { kindOf, validate, type Problem } from './validate';
 
-type View = 'instance' | 'settings' | 'about';
+type View = 'instance' | 'settings' | 'about' | 'changelog';
 type Tab = 'console' | 'files' | 'errors' | 'settings';
 
 let L: InstanceInfo[] = [];
@@ -46,6 +47,7 @@ async function loadLang(code?: string): Promise<void> {
   $('#secInst').textContent = t('instances');
   $('#navSet').innerHTML = ico('sliders') + t('nav_settings');
   $('#navAbout').innerHTML = ico('info') + t('nav_about');
+  $('#navLog').innerHTML = ico('file') + t('nav_changelog');
   updUI();
 }
 
@@ -63,6 +65,7 @@ function side(): void {
     || `<p class="mut" style="padding:10px">${t('no_instances')}</p>`;
   $('#navSet').classList.toggle('on', view === 'settings');
   $('#navAbout').classList.toggle('on', view === 'about');
+  $('#navLog').classList.toggle('on', view === 'changelog');
 }
 
 $('#list').onclick = e => {
@@ -72,10 +75,12 @@ $('#list').onclick = e => {
 $('#nw').onclick = newInst;
 $('#navSet').onclick = () => { view = 'settings'; redraw(); };
 $('#navAbout').onclick = () => { view = 'about'; redraw(); };
+$('#navLog').onclick = () => { view = 'changelog'; redraw(); };
 
 function main(): void {
   if (view === 'settings') { void settingsPage(); return; }
   if (view === 'about') { void aboutPage(); return; }
+  if (view === 'changelog') { void changelogPage(); return; }
   instanceView();
 }
 
@@ -86,7 +91,7 @@ function instanceView(): void {
   if (!i) { m.innerHTML = `<div class="empty">${ico('cube', 'xl')}<div>${t('empty_main')}</div></div>`; return; }
   const tabs: [Tab, string, IconName][] = [['console', 'tab_console', 'terminal'], ['files', 'tab_files', 'folder'], ['errors', 'tab_errors', 'alert'], ['settings', 'tab_settings', 'sliders']];
   m.innerHTML = `<header><div><h2>${esc(i.name)}<span id="badge" class="pill"></span></h2>
-  <div class="meta"><span class="chip">${i.type}${i.proxy ? ' · ' + t('proxy') : ''}</span><span class="chip">${esc(i.version)}</span><span class="chip">${t('port')} ${i.port}</span></div></div>
+  <div class="meta"><span class="chip">${i.type}${i.proxy ? ' · ' + t('proxy') : ''}</span><span class="chip">${esc(i.version)}</span>${i.build ? `<span class="chip">${esc(t('engine_build', { build: i.build }))}</span>` : ''}<span class="chip">${t('port')} ${i.port}</span></div></div>
   <div class="tb"><button id="bStart" class="pri">${ico('play')}${noEmoji(t('btn_start'))}</button><button id="bStop">${ico('stop')}${noEmoji(t('btn_stop'))}</button><button id="bRe">${ico('restart')}${noEmoji(t('btn_restart'))}</button><span class="sep"></span>
   ${i.proxy ? `<button id="bLink">${ico('link')}${noEmoji(t('btn_link'))}</button>` : `<button id="bDep" title="${esc(t('deploy_title'))}">${ico('upload')}${noEmoji(t('btn_deploy'))}</button><button id="bDepRe" title="${esc(t('deploy_restart_title'))}">${ico('restart')}${noEmoji(t('btn_deploy_restart'))}</button>`}
   <button id="bBk" title="${esc(t('backup_title'))}">${ico('archive')}${noEmoji(t('btn_backup'))}</button></div></header>
@@ -316,12 +321,58 @@ function tabSettings(i: InstanceInfo): void {
   ${i.proxy ? '' : `<section class="card"><h4>${t('sec_dev')}</h4><div class="stack">
     <label>${t('plugin_jar')}<div class="hrow"><input name="pluginJar" value="${esc(i.pluginJar)}" placeholder="C:\\projects\\MyPlugin\\target\\MyPlugin.jar"><button id="pk">${ico('folder')}${t('browse')}</button></div></label>
     <label class="chk"><input type="checkbox" name="autoDeploy" ${i.autoDeploy ? 'checked' : ''}>${t('auto_deploy')}</label></div></section>`}
-  ${i.jarSha256 ? `<section class="card"><h4>${t('sec_file')}</h4><p class="mono" style="margin:0">${esc(t(i.jarVerified ? 'file_verified' : 'file_unverified', { hash: i.jarSha256 }))}</p></section>` : ''}
+  <section class="card"><h4>${t('sec_engine')}</h4><div class="stack">
+    <div><b>${ENGINE_LABEL[i.type]} ${esc(i.version)}</b> <span class="mut">· ${esc(i.build ? t('engine_build', { build: i.build }) : t('engine_unknown'))}</span></div>
+    ${i.jarSha256 ? `<p class="mono mut" style="margin:0">${esc(t(i.jarVerified ? 'file_verified' : 'file_unverified', { hash: i.jarSha256 }))}</p>` : ''}
+    <div class="hrow"><button id="engCheck">${ico('restart')}${t('engine_check')}</button><button id="engUpd" class="pri" hidden></button><button id="engRoll" hidden>${ico('archive')}${t('engine_rollback')}</button></div>
+    <progress class="pg" id="engPg" value="0" max="1" hidden></progress>
+    <div class="vbar" id="engStat" hidden></div></div></section>
   <div class="hrow"><button id="sv" class="pri">${t('save_settings')}</button></div>
   <p class="mut" style="margin:0">${t('settings_note')}</p>
   <section class="card danger-card"><h4>${t('sec_danger')}</h4><button id="rm" class="danger">${ico('trash')}${t('delete_instance')}</button></section>
   </div>`;
   const field = (n: string): HTMLInputElement => document.querySelector<HTMLInputElement>(`#body [name=${n}]`)!;
+  const stat = $('#engStat'), bUpd = $<HTMLButtonElement>('#engUpd'), bRoll = $<HTMLButtonElement>('#engRoll'), bChk = $<HTMLButtonElement>('#engCheck');
+  const engLabel = `${ENGINE_LABEL[i.type]} ${i.version}`;
+  const showStat = (cls: 'ok' | '', html: string): void => { stat.hidden = !html; stat.className = 'vbar ' + cls; stat.innerHTML = html; };
+  const checkEngine = async (): Promise<void> => {
+    bChk.disabled = true;
+    showStat('', esc(t('engine_checking')));
+    try {
+      const r = await api.invoke('engine:check', i.id);
+      bRoll.hidden = !r.canRollback;
+      bUpd.hidden = !r.available;
+      const stable = !r.channel || ['STABLE', 'RECOMMENDED'].includes(r.channel.toUpperCase());
+      const note = stable ? '' : ` (${t('engine_channel', { channel: r.channel ?? '' })})`;
+      if (r.available) {
+        bUpd.innerHTML = ico('upload') + esc(t('engine_update', { latest: r.latest }));
+        showStat('', `${ico('alert')}<span class="grow">${esc((r.unknown ? t('engine_available_unknown', { latest: r.latest }) : t('engine_available', { latest: r.latest, current: r.current ?? '?' })) + note)}</span>`);
+      } else showStat('ok', `${ico('check')}<span class="grow">${esc(t('engine_up_to_date', { name: engLabel, build: r.latest }))}</span>`);
+    } catch (e) { showStat('', ''); throw e; } finally { bChk.disabled = false; }
+  };
+  bChk.onclick = () => void guard(checkEngine)();
+  bUpd.onclick = () => void guard(async () => {
+    const choice = await confirmEngineUpdate(engLabel);
+    if (!choice) return;
+    const pg = $<HTMLProgressElement>('#engPg');
+    bUpd.disabled = bRoll.disabled = bChk.disabled = true;
+    try {
+      if (choice.backup) { showStat('', esc(t('backup_creating'))); await api.invoke('backup', i.id); }
+      showStat('', esc(t('engine_updating')));
+      pg.hidden = false; pg.value = 0;
+      const build = await api.invoke('engine:update', i.id);
+      L = await api.invoke('list');
+      instanceView();
+      toast(t('engine_updated', { build }));
+    } catch (e) { bUpd.disabled = bRoll.disabled = bChk.disabled = false; pg.hidden = true; showStat('', ''); throw e; }
+  })();
+  bRoll.onclick = () => void guard(async () => {
+    await api.invoke('engine:rollback', i.id);
+    L = await api.invoke('list');
+    instanceView();
+    toast(t('engine_rolled_back'));
+  })();
+  void checkEngine().catch(() => showStat('', ''));
   $<HTMLSelectElement>('[name=preset]').value = i.preset;
   const jl = $<HTMLSelectElement>('#jl');
   const loadJ = guard(async (force?: boolean): Promise<void> => {
@@ -435,6 +486,58 @@ async function aboutPage(): Promise<void> {
     : `<span class="mut">${t('about_contrib_none')}</span>`;
 }
 
+function confirmEngineUpdate(name: string): Promise<{ backup: boolean } | null> {
+  return new Promise(res => {
+    const d = modal(`<form method="dialog"><h3>${esc(t('engine_confirm_title'))}</h3><p class="mut" style="margin-top:0">${esc(t('engine_confirm_text', { name }))}</p>
+      <label class="chk"><input type="checkbox" id="bk" checked>${esc(t('engine_backup_first'))}</label>
+      <div class="row"><button value="ok" class="pri">${t('ok')}</button><button value="no">${t('cancel')}</button></div></form>`);
+    d.addEventListener('close', () => res(d.returnValue === 'ok' ? { backup: d.querySelector<HTMLInputElement>('#bk')!.checked } : null));
+  });
+}
+
+/* --------------------------------------------------------------- changelog */
+
+const SECTION_LABEL: Record<string, string> = { added: 'cl_added', changed: 'cl_changed', fixed: 'cl_fixed', security: 'cl_security', removed: 'cl_removed', deprecated: 'cl_deprecated' };
+
+/** Escapes text and renders `code`, **bold** and [links](https://...) (links still pass the host allowlist when clicked). */
+function inline(text: string): string {
+  return esc(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
+}
+
+function sectionsHtml(r: ChangelogRelease): string {
+  return r.sections.map(s => {
+    const key = s.title.toLowerCase();
+    const label = SECTION_LABEL[key] ? t(SECTION_LABEL[key]!) : s.title;
+    return `<h5 class="ct ct-${esc(key.replace(/[^a-z]/g, ''))}">${esc(label)}</h5><ul>${s.items.map(x => `<li>${inline(x)}</li>`).join('')}</ul>`;
+  }).join('');
+}
+
+async function changelogPage(): Promise<void> {
+  const [md, v] = await Promise.all([api.invoke('changelog:get'), api.invoke('app:version')]);
+  const rels = parseChangelog(md);
+  $('#main').innerHTML = `<div class="page"><h1>${t('cl_title')}</h1>${rels.length ? rels.map(r => {
+    const unreleased = r.version.toLowerCase() === 'unreleased';
+    return `<section class="card rel"><div class="relhead"><h3>${unreleased ? esc(t('cl_unreleased')) : 'v' + esc(r.version)}</h3>${r.date ? `<span class="mut">${esc(r.date)}</span>` : ''}${r.version === v.version ? `<span class="tag cur">${t('cl_current')}</span>` : ''}</div>${sectionsHtml(r)}</section>`;
+  }).join('') : `<p class="mut">${t('cl_empty')}</p>`}</div>`;
+}
+
+/** Shows the notes of the running version once after an update (nothing on the very first start). */
+async function whatsNew(): Promise<void> {
+  const [s, v] = await Promise.all([api.invoke('settings:get'), api.invoke('app:version')]);
+  if (s.lastSeenVersion === v.version) return;
+  await api.invoke('settings:set', { lastSeenVersion: v.version });
+  if (!s.lastSeenVersion) return;
+  const rel = parseChangelog(await api.invoke('changelog:get')).find(r => r.version === v.version);
+  if (!rel) return;
+  const d = modal(`<h3>${esc(t('cl_whats_new', { version: v.version }))}</h3><div style="max-height:55vh;overflow:auto;min-width:380px">${sectionsHtml(rel)}</div>
+    <div class="row"><button class="pri" id="wnClose">${t('close')}</button><button id="wnOpen">${t('cl_open')}</button></div>`);
+  d.querySelector<HTMLElement>('#wnClose')!.onclick = () => d.close();
+  d.querySelector<HTMLElement>('#wnOpen')!.onclick = () => { d.close(); view = 'changelog'; redraw(); };
+}
+
 /* ------------------------------------------------------------ new instance */
 
 function newInst(): void {
@@ -543,4 +646,4 @@ addEventListener('drop', e => {
   })();
 });
 
-void loadLang().then(refresh);
+void loadLang().then(refresh).then(() => whatsNew()).catch(() => undefined);

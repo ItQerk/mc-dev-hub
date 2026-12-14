@@ -144,8 +144,9 @@ dialog.ed textarea{flex:1;margin:4px 0 0;font:13px/1.5 "JetBrains Mono","Cascadi
 #toast{position:fixed;left:50%;bottom:26px;z-index:60;max-width:min(560px,90vw);white-space:pre-line;background:var(--pan);border:1px solid var(--line2);border-left:3px solid var(--ac);border-radius:12px;padding:12px 18px;box-shadow:var(--sh);opacity:0;transform:translate(-50%,16px);pointer-events:none;transition:opacity .2s,transform .2s}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-.nav{display:flex;gap:6px}
-.nav button{flex:1;padding:7px 8px;color:var(--mut)}
+.nav{display:grid;gap:2px}
+.nav button{justify-content:flex-start;background:transparent;border-color:transparent;padding:7px 10px;color:var(--mut)}
+.nav button:hover{color:var(--tx)}
 .nav button.on{background:var(--hover);border-color:var(--line2);color:var(--tx)}
 .page{flex:1;overflow:auto;padding:26px 30px;display:grid;gap:16px;align-content:start}
 .page>*{max-width:900px;width:100%}
@@ -181,6 +182,13 @@ dialog.ed textarea{flex:1;margin:4px 0 0;font:13px/1.5 "JetBrains Mono","Cascadi
 .clist small{color:var(--mut);margin-left:6px}
 a.ext{color:var(--ac);cursor:pointer;text-decoration:none}a.ext:hover{text-decoration:underline}
 .mono{font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:12px;word-break:break-all}
+.rel .relhead{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+.rel h3{margin:0;font-size:17px}
+.rel h5{margin:14px 0 4px;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase}
+.rel ul{margin:0;padding-left:20px}.rel li{margin:4px 0}
+.rel code,.page code,dialog code{background:var(--pan2);border:1px solid var(--line);border-radius:5px;padding:0 5px;font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:12px}
+.ct-added{color:var(--ac)}.ct-changed{color:var(--blue)}.ct-fixed{color:var(--yel)}.ct-security{color:var(--red)}.ct-removed,.ct-deprecated{color:var(--mut)}
+.tag.cur{background:var(--ac-soft);color:var(--ac)}
 </style></head>
 <body>
 <aside>
@@ -190,7 +198,7 @@ a.ext{color:var(--ac);cursor:pointer;text-decoration:none}a.ext:hover{text-decor
   <div class="foot">
     <div id="upd"></div>
     <button id="nw" class="pri"><span></span></button>
-    <div class="nav"><button id="navSet"></button><button id="navAbout"></button></div>
+    <div class="nav"><button id="navLog"></button><button id="navSet"></button><button id="navAbout"></button></div>
   </div>
 </aside>
 <div id="main"></div><div id="drop"></div><div id="toast"></div>
