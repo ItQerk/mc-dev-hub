@@ -12,6 +12,7 @@ export const BUNDLED: Credit[] = [
   { name: 'archiver', license: 'MIT', url: 'https://github.com/archiverjs/node-archiver' },
   { name: 'yaml', license: 'ISC', url: 'https://github.com/eemeli/yaml' },
   { name: 'fflate', license: 'MIT', url: 'https://github.com/101arrowz/fflate' },
+  { name: 'extract-zip', license: 'BSD-2-Clause', url: 'https://github.com/max-mapper/extract-zip' },
 ];
 
 /** Build tools (not shipped with the application). */
@@ -19,6 +20,8 @@ export const BUILD_TOOLS: Credit[] = [
   { name: 'electron-builder', license: 'MIT', url: 'https://www.electron.build' },
   { name: 'esbuild', license: 'MIT', url: 'https://esbuild.github.io' },
   { name: 'TypeScript', license: 'Apache-2.0', url: 'https://www.typescriptlang.org' },
+  { name: 'Vitest', license: 'MIT', url: 'https://vitest.dev' },
+  { name: 'Playwright', license: 'Apache-2.0', url: 'https://playwright.dev' },
 ];
 
 /** Third-party software fetched on demand from the official sources. Not bundled or redistributed. */

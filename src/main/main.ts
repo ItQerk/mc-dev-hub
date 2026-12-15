@@ -4,14 +4,19 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { ZipArchive } from "archiver";
+import archiver from 'archiver';
 import type { AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
 import type { AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
 import { ENGINE_LABEL, REPO_NAME, REPO_OWNER } from '../shared/constants';
+import { listBackups, restoreBackup } from './backups';
 import { ErrorTracker } from './errors';
+import { acquireDataLock, releaseDataLock } from './lock';
 import { cleanEnv, isDownloadAllowed, isExternalAllowed, newHash, parseDigest, parseSums, sha256File, type Expected } from './security';
 
 const fsp = fs.promises;
+
+// A development build gets its own Chromium profile, so it cannot clash with an installed copy.
+if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'mc-dev-hub-dev'));
 
 const ROOT = path.join(os.homedir(), 'MCDevHub');
 const INST = path.join(ROOT, 'instances'), BK = path.join(ROOT, 'backups'), CFG = path.join(ROOT, 'instances.json');
@@ -44,8 +49,8 @@ const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException)
 const dir = (i: Instance): string => path.join(INST, i.name);
 /**
  * Sends an event to the app window.
- * @param channel
- * @param args
+ * @param c Channel name
+ * @param a Arguments
  */
 const send = <K extends keyof EventMap>(channel: K, ...args: EventMap[K]): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
@@ -76,7 +81,7 @@ const patch = async (f: string, re: RegExp, to: string): Promise<void> => fsp.wr
 const LANG_USER = path.join(ROOT, 'lang'); fs.mkdirSync(LANG_USER, { recursive: true });
 const SET = path.join(ROOT, 'settings.json');
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return null; } };
-const settings: AppSettings = { autoUpdate: true, strictChecksums: false, ...(readJson<Partial<AppSettings>>(SET) ?? {}) };
+const settings: AppSettings = { autoUpdate: true, strictChecksums: false, engineLogos: true, ...(readJson<Partial<AppSettings>>(SET) ?? {}) };
 const saveSettings = () => fs.writeFileSync(SET, JSON.stringify(settings, null, 2));
 const langDirs = [path.join(__dirname, 'lang'), LANG_USER];
 /**
@@ -111,7 +116,7 @@ let STR: Record<string, string> | null = null;
  * @param k
  * @param [v]
  */
-const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)}/g, (_, n: string) => String(v[n] ?? '')); };
+const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)\}/g, (_, n: string) => String(v[n] ?? '')); };
 function handle<K extends keyof InvokeMap>(
   channel: K,
   fn: (...args: InvokeMap[K][0]) => InvokeMap[K][1] | Promise<InvokeMap[K][1]>,
@@ -135,6 +140,7 @@ handle('settings:get', () => settings);
 handle('settings:set', (patch) => {
   if (typeof patch.autoUpdate === 'boolean') settings.autoUpdate = patch.autoUpdate;
   if (typeof patch.strictChecksums === 'boolean') settings.strictChecksums = patch.strictChecksums;
+  if (typeof patch.engineLogos === 'boolean') settings.engineLogos = patch.engineLogos;
   if (typeof patch.lastSeenVersion === 'string') settings.lastSeenVersion = patch.lastSeenVersion;
   saveSettings();
   return settings;
@@ -218,9 +224,6 @@ async function jarSource(type: Engine, ver: string): Promise<Source> {
 /**
  * Downloads a file from a trusted host, verifies it against the expected checksum and
  * deletes it when it does not match. Always returns the SHA-256 of the file.
- * @param url
- * @param dest
- * @param expected
  * @param label Human readable name used in messages
  */
 async function download(url: string, dest: string, expected: Expected | null, label: string): Promise<DownloadResult> {
@@ -298,23 +301,28 @@ handle('engine:check', async (id): Promise<EngineCheck> => {
   };
 });
 
-handle('engine:update', async (id) => {
-  const inst = get(id);
-  if (procs[id] || starting[id]) throw new Error(tr('m_engine_running'));
-  const label = `${ENGINE_LABEL[inst.type]} ${inst.version}`;
-  const src = await jarSource(inst.type, inst.version);
+/** Downloads the newest build of `version`, verifies it and swaps it in. The old jar is kept as server.jar.bak. */
+async function replaceJar(inst: Instance, version: string): Promise<string> {
+  if (procs[inst.id] || starting[inst.id]) throw new Error(tr('m_engine_running'));
+  if (!/^[\w.+-]+$/.test(version)) throw new Error(tr('m_engine_bad_version'));
+  const label = `${ENGINE_LABEL[inst.type]} ${version}`;
+  const src = await jarSource(inst.type, version);
   const jar = path.join(dir(inst), 'server.jar'), next = jar + '.new', bak = jar + '.bak';
   const res = await download(src.url, next, src.expected, label);
-  reportChecksum(id, label, res, src.expected);
+  reportChecksum(inst.id, label, res, src.expected);
   await fsp.rm(bak, { force: true });
   if (exists(jar)) await fsp.rename(jar, bak);
   await fsp.rename(next, jar);
-  inst.prev = { build: inst.build, sha256: inst.jarSha256, verified: inst.jarVerified };
-  inst.build = src.build; inst.jarSha256 = res.sha256; inst.jarVerified = res.verified;
+  const before = `${inst.version} build ${inst.build ?? '?'}`;
+  inst.prev = { version: inst.version, build: inst.build, sha256: inst.jarSha256, verified: inst.jarVerified };
+  inst.version = version; inst.build = src.build; inst.jarSha256 = res.sha256; inst.jarVerified = res.verified;
   save();
-  log(id, `[MCDevHub] ${tr('m_engine_updated', { name: label, from: inst.prev.build ?? '?', to: src.build })}\n`);
+  log(inst.id, `[MCDevHub] ${tr('m_engine_updated', { name: label, to: src.build, from: before })}\n`);
   return src.build;
-});
+}
+
+handle('engine:update', (id) => { const inst = get(id); return replaceJar(inst, inst.version); });
+handle('engine:switch', (id, version) => replaceJar(get(id), version));
 
 handle('engine:rollback', async (id) => {
   const inst = get(id);
@@ -322,10 +330,29 @@ handle('engine:rollback', async (id) => {
   const jar = path.join(dir(inst), 'server.jar'), bak = jar + '.bak', tmp = jar + '.swap';
   if (!inst.prev || !exists(bak)) throw new Error(tr('m_no_backup_jar'));
   await fsp.rename(jar, tmp); await fsp.rename(bak, jar); await fsp.rename(tmp, bak);
-  const now = { build: inst.build, sha256: inst.jarSha256, verified: inst.jarVerified };
-  inst.build = inst.prev.build; inst.jarSha256 = inst.prev.sha256; inst.jarVerified = inst.prev.verified; inst.prev = now;
+  const now = { version: inst.version, build: inst.build, sha256: inst.jarSha256, verified: inst.jarVerified };
+  inst.version = inst.prev.version ?? inst.version; inst.build = inst.prev.build;
+  inst.jarSha256 = inst.prev.sha256; inst.jarVerified = inst.prev.verified; inst.prev = now;
   save();
-  log(id, `[MCDevHub] ${tr('m_engine_rolled_back', { build: inst.build ?? '?' })}\n`);
+  log(id, `[MCDevHub] ${tr('m_engine_rolled_back', { build: `${inst.version} build ${inst.build ?? '?'}` })}\n`);
+});
+
+const bkDir = (i: Instance): string => path.join(BK, i.name);
+const bkFile = (i: Instance, file: string): string => {
+  const p = path.join(bkDir(i), path.basename(file));
+  if (path.basename(file) !== file || !file.toLowerCase().endsWith('.zip') || !exists(p)) throw new Error(tr('m_bk_invalid'));
+  return p;
+};
+handle('backups:list', (id) => listBackups(bkDir(get(id))));
+handle('backups:delete', async (id, file) => { await fsp.rm(bkFile(get(id), file)); });
+handle('backups:restore', async (id, file) => {
+  const inst = get(id);
+  if (procs[id] || starting[id]) throw new Error(tr('m_engine_running'));
+  const before = inst.jarSha256;
+  await restoreBackup({ zip: bkFile(inst, file), instDir: dir(inst), holdDir: path.join(bkDir(inst), '_before-restore') });
+  const sha = await sha256File(path.join(dir(inst), 'server.jar'));
+  if (sha !== before) { inst.jarSha256 = sha; inst.jarVerified = false; inst.build = undefined; inst.prev = undefined; save(); }
+  log(id, `[MCDevHub] ${tr('m_bk_restored', { file })}\n`);
 });
 
 handle('update', (id, patch) => {
@@ -430,7 +457,6 @@ function pick(list: JavaInfo[], need: number): JavaInfo | null {
 /**
  * Downloads and extracts Zulu JDK.
  * @param major
- * @param logId
  * @returns Path to the java executable
  */
 async function installZulu(major: number, logId?: string): Promise<string> {
@@ -554,7 +580,7 @@ handle('pickjar', async () => {
  * @param inner Directory name inside the archive
  */
 const zipTo = (src: string, dest: string, inner: string | false): Promise<void> => new Promise((res, rej) => {
-  const o = fs.createWriteStream(dest), a = new ZipArchive( { zlib: { level: 6 } });
+  const o = fs.createWriteStream(dest), a = archiver('zip', { zlib: { level: 6 } });
   o.on('close', () => res()); a.on('error', rej); a.pipe(o); a.directory(src, inner); a.finalize();
 });
 handle('ls', async (id, rel) => {
@@ -618,8 +644,8 @@ handle('link', async (pid) => {
   if (!exists(cfg)) return [tr('m_link_runfirst', { file: path.basename(cfg) })];
   if (px.type === 'velocity') {
     const list = bs.map(b => `${b.name} = "127.0.0.1:${ports[b.id]}"`).join('\n');
-    await patch(cfg, /\[servers][\s\S]*?(?=\n\[)/, `[servers]\n${list}\n\ntry = ["${bs[0].name}"]\n`);
-    await patch(cfg, /\[forced-hosts][\s\S]*?(?=\n\[)/, '[forced-hosts]\n');
+    await patch(cfg, /\[servers\][\s\S]*?(?=\n\[)/, `[servers]\n${list}\n\ntry = ["${bs[0].name}"]\n`);
+    await patch(cfg, /\[forced-hosts\][\s\S]*?(?=\n\[)/, '[forced-hosts]\n');
     await patch(cfg, /^player-info-forwarding-mode\s*=.*$/m, 'player-info-forwarding-mode = "legacy"');
     await patch(cfg, /^online-mode\s*=.*$/m, 'online-mode = false');
   } else {
@@ -728,11 +754,14 @@ handle('update:install', async () => {
   updater?.quitAndInstall();
 });
 
+const LOCK_FILE = path.join(ROOT, '.lock');
+app.on('will-quit', () => releaseDataLock(LOCK_FILE));
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
 if (gotLock) app.whenReady().then(() => {
+  if (!acquireDataLock(LOCK_FILE)) { dialog.showErrorBox('MC Dev Hub', tr('m_already_running')); app.quit(); return; }
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   const w = new BrowserWindow({
     width: 1280, height: 820, backgroundColor: '#0d0f12', autoHideMenuBar: true,

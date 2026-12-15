@@ -16,6 +16,7 @@ let view: View = 'instance';
 let tab: Tab = 'console';
 let cwd = '';
 let langs: LangEntry[] = [];
+let logos = true;
 const run: Record<string, boolean> = {};
 const errOnly: Record<string, boolean> = {};
 const hist: string[] = [];
@@ -60,8 +61,34 @@ async function refresh(): Promise<void> {
   redraw();
 }
 
+const dark = window.matchMedia('(prefers-color-scheme: dark)');
+
+/** Official logomarks the projects allow for server selectors; hot-linked from their CDN, never modified or bundled. */
+function engineLogo(type: Engine): string | null {
+  if (type === 'paper') return 'https://assets.papermc.io/brand/papermc_logo.min.svg';
+  if (type === 'velocity') return `https://assets.papermc.io/brand/velocity_logo_${dark.matches ? 'white' : 'blue'}.min.svg`;
+  return null;
+}
+
+function avatar(type: Engine): string {
+  const letter = esc(type[0]!.toUpperCase()), url = logos ? engineLogo(type) : null;
+  return url
+    ? `<div class="av logo ${type}" data-letter="${letter}"><img class="elogo" src="${url}" alt="" width="28" height="28"></div>`
+    : `<div class="av ${type}">${letter}</div>`;
+}
+
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img instanceof HTMLImageElement && img.classList.contains('elogo')) {
+    const box = img.parentElement!;
+    box.classList.remove('logo');
+    box.textContent = box.dataset.letter ?? '?';
+  }
+}, true);
+dark.addEventListener('change', () => side());
+
 function side(): void {
-  $('#list').innerHTML = L.map(i => `<div class="inst ${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}"><div class="av ${i.type}">${esc(i.type[0]!.toUpperCase())}</div><div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`).join('')
+  $('#list').innerHTML = L.map(i => `<div class="inst ${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}">${avatar(i.type)}<div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`).join('')
     || `<p class="mut" style="padding:10px">${t('no_instances')}</p>`;
   $('#navSet').classList.toggle('on', view === 'settings');
   $('#navAbout').classList.toggle('on', view === 'about');
@@ -325,8 +352,12 @@ function tabSettings(i: InstanceInfo): void {
     <div><b>${ENGINE_LABEL[i.type]} ${esc(i.version)}</b> <span class="mut">· ${esc(i.build ? t('engine_build', { build: i.build }) : t('engine_unknown'))}</span></div>
     ${i.jarSha256 ? `<p class="mono mut" style="margin:0">${esc(t(i.jarVerified ? 'file_verified' : 'file_unverified', { hash: i.jarSha256 }))}</p>` : ''}
     <div class="hrow"><button id="engCheck">${ico('restart')}${t('engine_check')}</button><button id="engUpd" class="pri" hidden></button><button id="engRoll" hidden>${ico('archive')}${t('engine_rollback')}</button></div>
+    ${i.type === 'bungeecord' ? '' : `<details id="engSw"><summary>${t('engine_switch_title')}</summary><p class="mut" style="margin:8px 0">${esc(t('engine_switch_hint'))}</p><div class="hrow"><select id="engVer"></select><button id="engGo" class="pri"></button></div></details>`}
     <progress class="pg" id="engPg" value="0" max="1" hidden></progress>
     <div class="vbar" id="engStat" hidden></div></div></section>
+  <section class="card"><h4>${t('sec_backups')}</h4><div class="stack">
+    <div class="hrow"><button id="bkNew">${ico('archive')}${noEmoji(t('btn_backup'))}</button><button id="bkOpen">${ico('folder')}${t('bk_open')}</button></div>
+    <div id="bkBox"></div></div></section>
   <div class="hrow"><button id="sv" class="pri">${t('save_settings')}</button></div>
   <p class="mut" style="margin:0">${t('settings_note')}</p>
   <section class="card danger-card"><h4>${t('sec_danger')}</h4><button id="rm" class="danger">${ico('trash')}${t('delete_instance')}</button></section>
@@ -351,21 +382,42 @@ function tabSettings(i: InstanceInfo): void {
     } catch (e) { showStat('', ''); throw e; } finally { bChk.disabled = false; }
   };
   bChk.onclick = () => void guard(checkEngine)();
-  bUpd.onclick = () => void guard(async () => {
-    const choice = await confirmEngineUpdate(engLabel);
+  const runJob = async (title: string, text: string, job: () => Promise<string>, done: string): Promise<void> => {
+    const choice = await confirmEngine(title, text);
     if (!choice) return;
     const pg = $<HTMLProgressElement>('#engPg');
-    bUpd.disabled = bRoll.disabled = bChk.disabled = true;
+    const lock = (v: boolean): void => { bUpd.disabled = bRoll.disabled = bChk.disabled = v; };
+    lock(true);
     try {
       if (choice.backup) { showStat('', esc(t('backup_creating'))); await api.invoke('backup', i.id); }
       showStat('', esc(t('engine_updating')));
       pg.hidden = false; pg.value = 0;
-      const build = await api.invoke('engine:update', i.id);
+      const build = await job();
       L = await api.invoke('list');
       instanceView();
-      toast(t('engine_updated', { build }));
-    } catch (e) { bUpd.disabled = bRoll.disabled = bChk.disabled = false; pg.hidden = true; showStat('', ''); throw e; }
-  })();
+      toast(t(done, { build }));
+    } catch (e) { lock(false); pg.hidden = true; showStat('', ''); throw e; }
+  };
+  bUpd.onclick = () => void guard(() => runJob(t('engine_confirm_title'), t('engine_confirm_text', { name: engLabel }), () => api.invoke('engine:update', i.id), 'engine_updated'))();
+  const sw = document.querySelector<HTMLDetailsElement>('#engSw');
+  if (sw) {
+    const verSel = $<HTMLSelectElement>('#engVer'), go = $<HTMLButtonElement>('#engGo');
+    const refreshGo = (): void => { go.textContent = t('engine_switch_btn', { version: verSel.value }); go.disabled = !verSel.value || verSel.value === i.version; };
+    refreshGo();
+    verSel.onchange = refreshGo;
+    sw.addEventListener('toggle', () => void guard(async () => {
+      if (!sw.open || verSel.options.length) return;
+      const list = await api.invoke('versions', i.type);
+      verSel.innerHTML = list.map(v => `<option${v === i.version ? ' selected' : ''}>${esc(v)}</option>`).join('');
+      refreshGo();
+    })());
+    go.onclick = () => void guard(() => {
+      const to = verSel.value;
+      const older = to.localeCompare(i.version, undefined, { numeric: true }) < 0;
+      const text = t('engine_switch_confirm', { name: ENGINE_LABEL[i.type], from: i.version, to }) + (older ? '\n\n' + t('engine_downgrade_warning') : '');
+      return runJob(t('engine_switch_title'), text, () => api.invoke('engine:switch', i.id, to), 'engine_switched');
+    })();
+  }
   bRoll.onclick = () => void guard(async () => {
     await api.invoke('engine:rollback', i.id);
     L = await api.invoke('list');
@@ -373,6 +425,30 @@ function tabSettings(i: InstanceInfo): void {
     toast(t('engine_rolled_back'));
   })();
   void checkEngine().catch(() => showStat('', ''));
+  const renderBackups = async (): Promise<void> => {
+    const list = await api.invoke('backups:list', i.id);
+    $('#bkBox').innerHTML = list.length
+      ? `<ul class="clist">${list.map(b => `<li data-f="${esc(b.name)}"><span class="mono">${esc(b.name)}<small>${fmtSize(b.size)} · ${new Date(b.mtime).toLocaleString(lang)}</small></span><span class="hrow"><button class="bkR">${ico('restart')}${t('bk_restore')}</button><button class="ghost icon danger bkD" title="${esc(t('menu_delete'))}">${ico('trash')}</button></span></li>`).join('')}</ul>`
+      : `<span class="mut">${t('bk_empty')}</span>`;
+  };
+  $('#bkNew').onclick = () => void guard(async () => { toast(t('backup_creating')); toast(t('backup_saved', { file: await api.invoke('backup', i.id) })); await renderBackups(); })();
+  $('#bkOpen').onclick = () => { void api.invoke('openbackups', i.id); };
+  $('#bkBox').onclick = e => void guard(async () => {
+    const el = e.target as HTMLElement, file = el.closest<HTMLElement>('li')?.dataset.f;
+    if (!file) return;
+    if (el.closest('.bkR')) {
+      if (!confirm(t('bk_restore_confirm', { file }))) return;
+      await api.invoke('backups:restore', i.id, file);
+      L = await api.invoke('list');
+      instanceView();
+      toast(t('bk_restored', { file }));
+    } else if (el.closest('.bkD')) {
+      if (!confirm(t('bk_delete_confirm', { file }))) return;
+      await api.invoke('backups:delete', i.id, file);
+      await renderBackups();
+    }
+  })();
+  void renderBackups().catch(() => undefined);
   $<HTMLSelectElement>('[name=preset]').value = i.preset;
   const jl = $<HTMLSelectElement>('#jl');
   const loadJ = guard(async (force?: boolean): Promise<void> => {
@@ -428,6 +504,7 @@ async function settingsPage(): Promise<void> {
   <section class="card"><h4>${t('set_general')}</h4>
     ${row(t('set_language'), t('set_language_hint'), `<div class="lang-ctl"><button id="langBtn"><span>${esc(current)}</span>${ico('chevd')}</button><button id="la" class="ghost icon" title="${esc(t('lang_add'))}">${ico('plus')}</button><button id="lr" class="ghost icon" title="${esc(t('lang_reload'))}">${ico('restart')}</button><button id="lf" class="ghost icon" title="${esc(t('lang_folder'))}">${ico('folder')}</button></div>`)}
     ${row(t('set_auto_update'), t('set_auto_update_hint'), `<input type="checkbox" id="sAuto" ${s.autoUpdate ? 'checked' : ''}>`)}
+    ${row(t('set_logos'), t('set_logos_hint'), `<input type="checkbox" id="sLogos" ${s.engineLogos ? 'checked' : ''}>`)}
   </section>
   <section class="card"><h4>${t('set_security')}</h4>
     ${row(t('set_strict'), t('set_strict_hint'), `<input type="checkbox" id="sStrict" ${s.strictChecksums ? 'checked' : ''}>`)}
@@ -453,6 +530,7 @@ async function settingsPage(): Promise<void> {
     toast(t('lang_added', { file: f }));
   })();
   $<HTMLInputElement>('#sAuto').onchange = e => { void api.invoke('settings:set', { autoUpdate: (e.target as HTMLInputElement).checked }); };
+  $<HTMLInputElement>('#sLogos').onchange = e => { logos = (e.target as HTMLInputElement).checked; void api.invoke('settings:set', { engineLogos: logos }); side(); };
   $<HTMLInputElement>('#sStrict').onchange = e => { void api.invoke('settings:set', { strictChecksums: (e.target as HTMLInputElement).checked }); };
   $('#sData').onclick = () => { void api.invoke('data:open'); };
 }
@@ -483,12 +561,12 @@ async function aboutPage(): Promise<void> {
   const others = res.list.filter(c => c !== me);
   box.innerHTML = !res.ok ? `<span class="mut">${t('about_contrib_fail')}</span>`
     : others.length ? others.map(c => person(c.login, c.url, c.avatar + (c.avatar.includes('?') ? '&' : '?') + 's=76', `${c.contributions} commits`)).join('')
-      : `<span class="mut">${t('about_contrib_none')}</span>`;
+    : `<span class="mut">${t('about_contrib_none')}</span>`;
 }
 
-function confirmEngineUpdate(name: string): Promise<{ backup: boolean } | null> {
+function confirmEngine(title: string, text: string): Promise<{ backup: boolean } | null> {
   return new Promise(res => {
-    const d = modal(`<form method="dialog"><h3>${esc(t('engine_confirm_title'))}</h3><p class="mut" style="margin-top:0">${esc(t('engine_confirm_text', { name }))}</p>
+    const d = modal(`<form method="dialog"><h3>${esc(title)}</h3><p class="mut" style="margin-top:0;white-space:pre-line">${esc(text)}</p>
       <label class="chk"><input type="checkbox" id="bk" checked>${esc(t('engine_backup_first'))}</label>
       <div class="row"><button value="ok" class="pri">${t('ok')}</button><button value="no">${t('cancel')}</button></div></form>`);
     d.addEventListener('close', () => res(d.returnValue === 'ok' ? { backup: d.querySelector<HTMLInputElement>('#bk')!.checked } : null));
@@ -589,10 +667,10 @@ function updUI(): void {
   const ver = `<div class="ver"><span>MC Dev Hub v${esc(appVer)}</span><button id="uc" class="ghost icon" title="${esc(t('update_check'))}">${ico('restart')}</button></div>`;
   e.innerHTML = s.state === 'checking' ? `<div class="ver"><span>${t('update_checking')}</span></div>`
     : s.state === 'verifying' ? `<div class="ver"><span>${t('update_verifying')}</span></div>`
-      : s.state === 'available' ? `<div class="updcard"><b>${t('update_available', { version: s.version })}</b><button id="ud" class="pri">${ico('upload')}${t('update_download')}</button></div>`
-        : s.state === 'downloading' ? `<div class="updcard"><b>${t('update_downloading', { percent: s.percent })}</b><progress value="${s.percent}" max="100"></progress></div>`
-          : s.state === 'ready' ? `<div class="updcard"><b>${t('update_ready', { version: s.version })}</b><small>${t('update_stopping')}</small><button id="ui" class="pri">${ico('restart')}${t('update_install')}</button></div>`
-            : ver;
+    : s.state === 'available' ? `<div class="updcard"><b>${t('update_available', { version: s.version })}</b><button id="ud" class="pri">${ico('upload')}${t('update_download')}</button></div>`
+    : s.state === 'downloading' ? `<div class="updcard"><b>${t('update_downloading', { percent: s.percent })}</b><progress value="${s.percent}" max="100"></progress></div>`
+    : s.state === 'ready' ? `<div class="updcard"><b>${t('update_ready', { version: s.version })}</b><small>${t('update_stopping')}</small><button id="ui" class="pri">${ico('restart')}${t('update_install')}</button></div>`
+    : ver;
 }
 $('#upd').onclick = e => {
   const el = e.target as HTMLElement;
@@ -646,4 +724,4 @@ addEventListener('drop', e => {
   })();
 });
 
-void loadLang().then(refresh).then(() => whatsNew()).catch(() => undefined);
+void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);

@@ -7,18 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- The file list in the **Files** tab now scrolls when it has more entries than fit in the window.
-- The **New instance** button no longer shows a doubled plus sign.
-
-## [2.2.0] - 2026-12-14
-
 ### Added
 
 - Update the server engine to the newest build of the same Minecraft version (Paper, Purpur, Folia, Velocity, BungeeCord) from the instance **Settings** tab. The new file is verified against the provider's checksum, an instance backup can be made first, and the previous build can be restored.
 - Changelog page in the sidebar and a "What's new" dialog the first time you start a new version.
 - The current build number is shown next to the server version.
+- Change the Minecraft version of an existing instance (for example 1.21.4 to 1.21.8) from the engine card, with an optional backup first. Going to an older version shows a warning, and the previous jar can be restored.
+- A **Backups** card in the instance settings lists your backups and restores one with a click. The replaced instance folder is kept in `backups/_before-restore`, and a broken archive changes nothing.
+- Official Paper and Velocity logos next to matching instances, loaded unmodified from PaperMC's servers under their art-asset terms. They can be turned off in **Settings**.
+- Screenshots in the README and automated tests for the core logic and the interface.
+
+### Fixed
+
+- Starting a second copy of the app on the same data folder (for example an installed copy and a development build) is refused with a clear message instead of risking damaged instance data and Chromium cache errors.
+- The file list in the **Files** tab now scrolls when it has more entries than fit in the window.
+- The **New instance** button no longer shows a doubled plus sign.
 
 ## [2.0.0] - 2026-12-13
 

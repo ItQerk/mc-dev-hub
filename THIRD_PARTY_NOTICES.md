@@ -10,11 +10,23 @@ Minecraft is a trademark of Mojang Studios.
 
 - All icons are original inline SVG drawings made for this project (`src/renderer/dom.ts`).
 - The application icon (`build/icon.png`) was generated for this project.
-- No third-party images, fonts or sounds are bundled. The interface uses system fonts.
+- No third-party images, fonts or sounds are bundled. The interface uses system fonts. The only third-party artwork are the logos listed below.
 - Contributor avatars are loaded from GitHub (`avatars.githubusercontent.com`) only while the About page is open.
 
 **Rule for contributors:** do not add images, fonts, icons or sounds unless they are your own work or their license
 allows redistribution. If you add one, list its author, source URL and license in this file.
+
+## Logos
+
+| Logo | Owner | Where it is used | Terms |
+| --- | --- | --- | --- |
+| PaperMC logomark | PaperMC | Next to Paper instances | https://docs.papermc.io/misc/assets - allowed "to represent Paper-Server in downloads, server selectors, and similar places"; must not be recolored, resized out of proportion, made transparent or modified, and not used as our own branding |
+| Velocity logo | PaperMC / Velocity | Next to Velocity instances | https://docs.papermc.io/misc/assets - not edited or recolored (the project's own blue and white variants are chosen by theme); not used in a way that suggests endorsement |
+
+The logos are **not bundled**. They are loaded unmodified from `https://assets.papermc.io/brand/` (the CDN the project
+recommends) while the app is open, and can be turned off in Settings. They are shown on a transparent background,
+without any branding of ours added to them. Purpur, Folia and BungeeCord have no published logo terms, so the app uses its own
+letter icons for them until their owners allow more.
 
 ## Libraries shipped with the application
 
@@ -25,12 +37,13 @@ allows redistribution. If you add one, list its author, source URL and license i
 | archiver | MIT | https://github.com/archiverjs/node-archiver |
 | yaml | ISC | https://github.com/eemeli/yaml |
 | fflate | MIT | https://github.com/101arrowz/fflate |
+| extract-zip | BSD-2-Clause | https://github.com/max-mapper/extract-zip |
 
 Transitive dependencies keep their own licenses (see `node_modules/*/LICENSE` after `npm install`).
 
 ## Build tools (not shipped)
 
-electron-builder (MIT), esbuild (MIT), TypeScript (Apache-2.0).
+electron-builder (MIT), esbuild (MIT), TypeScript (Apache-2.0), Vitest (MIT), Playwright (Apache-2.0).
 
 ## Software downloaded on demand (not bundled or redistributed)
 

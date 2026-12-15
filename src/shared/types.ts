@@ -28,7 +28,7 @@ export interface Instance {
   /** Build number of the installed engine jar, when known */
   build?: string;
   /** The previous jar kept as server.jar.bak after an engine update */
-  prev?: { build?: string; sha256?: string; verified?: boolean };
+  prev?: { version?: string; build?: string; sha256?: string; verified?: boolean };
 }
 
 export interface InstanceInfo extends Instance {
@@ -41,6 +41,8 @@ export interface AppSettings {
   lang?: string;
   autoUpdate: boolean;
   strictChecksums: boolean;
+  /** Show engine logos (loaded from the projects' own servers) */
+  engineLogos: boolean;
   /** App version the "What's new" dialog was last shown for */
   lastSeenVersion?: string;
 }
@@ -85,6 +87,12 @@ export interface JavaInfo {
   bin: string;
   major: number;
   jdk: boolean;
+}
+
+export interface BackupInfo {
+  name: string;
+  size: number;
+  mtime: number;
 }
 
 export interface FileEntry {
@@ -163,6 +171,10 @@ export interface InvokeMap {
   'engine:check': [[id: string], EngineCheck];
   'engine:update': [[id: string], string];
   'engine:rollback': [[id: string], void];
+  'engine:switch': [[id: string, version: string], string];
+  'backups:list': [[id: string], BackupInfo[]];
+  'backups:restore': [[id: string, file: string], void];
+  'backups:delete': [[id: string, file: string], void];
   'changelog:get': [[], string];
   'errors:list': [[id: string], ErrorEntry[]];
   'errors:clear': [[id: string], void];

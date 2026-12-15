@@ -14,12 +14,20 @@ instances (Paper, Purpur, Folia) and proxies (Velocity, BungeeCord) side by side
 - Editor with live syntax checking for `.yml`/`.yaml` and `.json`.
 - Error tracking: errors and stack traces from the server output are attributed to your plugin (by its
   `plugin.yml` name, jar name or package) and saved to `~/MCDevHub/error-logs/<instance>/`.
-- Update the engine to the newest build of the same Minecraft version, with backup and rollback.
+- Update the engine to the newest build, or switch to another Minecraft version, with backup and rollback.
+- Backups list with one-click restore.
 - Changelog inside the app and a "What's new" dialog after updates.
 - Plugin deploy (copy or auto-copy your build, restart), backups, Aikar's flags, remote debug port.
 - Automatic Java detection or download of Zulu JDK.
 - Languages: English and Polish, add your own from Settings.
 - Updates from GitHub Releases.
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Console](docs/screenshots/console.png) | ![Files](docs/screenshots/files.png) |
+| ![Errors](docs/screenshots/errors.png) | ![Engine and backups](docs/screenshots/engine-and-backups.png) |
 
 ## Development
 
@@ -29,7 +37,11 @@ Requires Node.js 22+ and Java.
 npm install
 npm start          # builds and starts the app
 npm run typecheck  # TypeScript checks
+npm test           # unit tests (+ UI smoke tests when a Chromium is available, see below)
 ```
+
+UI tests run the built interface (`npm run build` first) in headless Chromium. Install one with
+`npx playwright-core install chromium`, or point `PW_CHROMIUM` at an existing executable; without a browser they are skipped.
 
 Layout: `src/main` (Electron main process), `src/preload`, `src/renderer` (UI), `src/shared` (types shared by both).
 IPC channels are typed in `src/shared/types.ts` (`InvokeMap`, `EventMap`).

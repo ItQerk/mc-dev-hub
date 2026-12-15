@@ -8,6 +8,7 @@ Thanks for helping! MC Dev Hub is licensed under GPL-3.0-or-later and contributi
 npm install
 npm start          # builds and starts the app
 npm run typecheck  # must pass before you open a pull request
+npm test           # logic tests; UI tests need Chromium (see README)
 ```
 
 Code lives in `src/main` (Electron main process), `src/preload`, `src/renderer` (UI) and `src/shared`
