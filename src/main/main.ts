@@ -4,7 +4,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import archiver from 'archiver';
+import {ZipArchive} from 'archiver';
 import type { AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
 import type { AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
 import { ENGINE_LABEL, REPO_NAME, REPO_OWNER } from '../shared/constants';
@@ -580,7 +580,7 @@ handle('pickjar', async () => {
  * @param inner Directory name inside the archive
  */
 const zipTo = (src: string, dest: string, inner: string | false): Promise<void> => new Promise((res, rej) => {
-  const o = fs.createWriteStream(dest), a = archiver('zip', { zlib: { level: 6 } });
+  const o = fs.createWriteStream(dest), a = new ZipArchive({ zlib: { level: 6 } });
   o.on('close', () => res()); a.on('error', rej); a.pipe(o); a.directory(src, inner); a.finalize();
 });
 handle('ls', async (id, rel) => {

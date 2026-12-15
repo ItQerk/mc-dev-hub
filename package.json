@@ -1,6 +1,6 @@
 {
   "name": "mc-dev-hub",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "description": "Server manager for Minecraft plugin developers",
   "author": "ItQerk",
   "license": "GPL-3.0-or-later",
@@ -21,20 +21,20 @@
     "version": "node scripts/stamp-changelog.mjs && git add CHANGELOG.md"
   },
   "dependencies": {
-    "archiver": "^7.0.1",
+    "archiver": "^8.0.0",
     "electron-updater": "^6.6.2",
     "extract-zip": "^2.0.1",
     "fflate": "^0.8.2",
     "yaml": "^2.8.0"
   },
   "devDependencies": {
-    "@types/archiver": "^7.0.0",
-    "@types/node": "^22.0.0",
+    "@types/archiver": "^8.0.0",
+    "@types/node": "^26.6.12",
     "electron": "^45.7.0",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.28.0",
-    "playwright-core": "^1.66.0",
     "typescript": "^7.0.0",
+    "playwright-core": "^1.66.0",
     "vitest": "^5.1.2"
   },
   "allowScripts": {
