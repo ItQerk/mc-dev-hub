@@ -4,13 +4,14 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {ZipArchive} from 'archiver';
+import archiver from 'archiver';
 import type { AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
 import type { AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
 import { ENGINE_LABEL, REPO_NAME, REPO_OWNER } from '../shared/constants';
 import { listBackups, restoreBackup } from './backups';
 import { ErrorTracker } from './errors';
 import { acquireDataLock, releaseDataLock } from './lock';
+import { linkBungee, linkVelocity } from './proxy';
 import { cleanEnv, isDownloadAllowed, isExternalAllowed, newHash, parseDigest, parseSums, sha256File, type Expected } from './security';
 
 const fsp = fs.promises;
@@ -49,8 +50,8 @@ const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException)
 const dir = (i: Instance): string => path.join(INST, i.name);
 /**
  * Sends an event to the app window.
- * @param c Channel name
- * @param a Arguments
+ * @param channel
+ * @param args
  */
 const send = <K extends keyof EventMap>(channel: K, ...args: EventMap[K]): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
@@ -68,7 +69,7 @@ const safe = (id: string, rel = ''): string => {
 };
 const ERR_DIR = path.join(ROOT, 'error-logs');
 fs.mkdirSync(ERR_DIR, { recursive: true });
-const tracker = new ErrorTracker(ERR_DIR, (id, e) => send('plugin-error', id, e));
+const tracker = new ErrorTracker(ERR_DIR, (id, e) => send('plugin-error', id, e), inst => path.join(dir(inst), 'plugins'));
 const exists = (p: string): boolean => fs.existsSync(p);
 /**
  * Replaces text in a file using a regular expression.
@@ -116,7 +117,7 @@ let STR: Record<string, string> | null = null;
  * @param k
  * @param [v]
  */
-const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)\}/g, (_, n: string) => String(v[n] ?? '')); };
+const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)}/g, (_, n: string) => String(v[n] ?? '')); };
 function handle<K extends keyof InvokeMap>(
   channel: K,
   fn: (...args: InvokeMap[K][0]) => InvokeMap[K][1] | Promise<InvokeMap[K][1]>,
@@ -224,6 +225,9 @@ async function jarSource(type: Engine, ver: string): Promise<Source> {
 /**
  * Downloads a file from a trusted host, verifies it against the expected checksum and
  * deletes it when it does not match. Always returns the SHA-256 of the file.
+ * @param url
+ * @param dest
+ * @param expected
  * @param label Human readable name used in messages
  */
 async function download(url: string, dest: string, expected: Expected | null, label: string): Promise<DownloadResult> {
@@ -290,6 +294,12 @@ handle('create', async (o) => {
   }
   instances.push(inst); save(); return inst;
 });
+handle('instances:reorder', (ids) => {
+  if (ids.length !== instances.length || new Set(ids).size !== ids.length || !ids.every(id => find(id))) throw new Error('Invalid order');
+  instances = ids.map(id => get(id));
+  save();
+});
+
 handle('engine:check', async (id): Promise<EngineCheck> => {
   const inst = get(id);
   const src = await jarSource(inst.type, inst.version);
@@ -457,6 +467,7 @@ function pick(list: JavaInfo[], need: number): JavaInfo | null {
 /**
  * Downloads and extracts Zulu JDK.
  * @param major
+ * @param logId
  * @returns Path to the java executable
  */
 async function installZulu(major: number, logId?: string): Promise<string> {
@@ -580,7 +591,7 @@ handle('pickjar', async () => {
  * @param inner Directory name inside the archive
  */
 const zipTo = (src: string, dest: string, inner: string | false): Promise<void> => new Promise((res, rej) => {
-  const o = fs.createWriteStream(dest), a = new ZipArchive({ zlib: { level: 6 } });
+  const o = fs.createWriteStream(dest), a = archiver('zip', { zlib: { level: 6 } });
   o.on('close', () => res()); a.on('error', rej); a.pipe(o); a.directory(src, inner); a.finalize();
 });
 handle('ls', async (id, rel) => {
@@ -627,34 +638,26 @@ handle('backup', async (id) => {
 });
 handle('openbackups', (id) => { const d = path.join(BK, get(id).name); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); });
 
-handle('link', async (pid) => {
-  const px = get(pid), bs = instances.filter(i => !i.proxy), rep: string[] = [];
+handle('link', async (pid, serverIds) => {
+  const px = get(pid), bs = instances.filter(i => !i.proxy && serverIds.includes(i.id)), rep: string[] = [];
+  if (!bs.length) return [tr('m_link_none')];
   const ports: Record<string, string | number> = {};
   for (const b of bs) {
     const pr = path.join(dir(b), 'server.properties'), sp = path.join(dir(b), 'spigot.yml');
     if (exists(pr)) {
-      const m = (await fsp.readFile(pr, 'utf8')).match(/^server-port=(\d+)/m); ports[b.id] = m ? m[1] : b.port;
+      const m = (await fsp.readFile(pr, 'utf8')).match(/^server-port=(\d+)/m); ports[b.id] = m ? m[1]! : b.port;
       await patch(pr, /^online-mode=.*$/m, 'online-mode=false');
     } else ports[b.id] = b.port;
     if (exists(sp)) await patch(sp, /bungeecord:\s*false/, 'bungeecord: true');
     else rep.push(tr('m_link_spigot', { name: b.name }));
   }
-  if (!bs.length) return [tr('m_link_none')];
   const cfg = path.join(dir(px), px.type === 'velocity' ? 'velocity.toml' : 'config.yml');
   if (!exists(cfg)) return [tr('m_link_runfirst', { file: path.basename(cfg) })];
-  if (px.type === 'velocity') {
-    const list = bs.map(b => `${b.name} = "127.0.0.1:${ports[b.id]}"`).join('\n');
-    await patch(cfg, /\[servers\][\s\S]*?(?=\n\[)/, `[servers]\n${list}\n\ntry = ["${bs[0].name}"]\n`);
-    await patch(cfg, /\[forced-hosts\][\s\S]*?(?=\n\[)/, '[forced-hosts]\n');
-    await patch(cfg, /^player-info-forwarding-mode\s*=.*$/m, 'player-info-forwarding-mode = "legacy"');
-    await patch(cfg, /^online-mode\s*=.*$/m, 'online-mode = false');
-  } else {
-    const list = bs.map(b => `  ${b.name}:\n    motd: '${b.name}'\n    address: 127.0.0.1:${ports[b.id]}\n    restricted: false\n`).join('');
-    await patch(cfg, /^servers:[\s\S]*?(?=^\S)/m, 'servers:\n' + list);
-    await patch(cfg, /priorities:\s*\n(\s*- .*\n?)+/, `priorities:\n  - ${bs[0].name}\n`);
-    await patch(cfg, /ip_forward:\s*\w+/, 'ip_forward: true');
-    await patch(cfg, /online_mode:\s*\w+/, 'online_mode: false');
-  }
+  const targets = bs.map(b => ({ name: b.name, port: ports[b.id] ?? b.port }));
+  const text = await fsp.readFile(cfg, 'utf8');
+  await fsp.writeFile(cfg, px.type === 'velocity' ? linkVelocity(text, targets) : linkBungee(text, targets));
+  px.linked = bs.map(b => b.id);
+  save();
   rep.unshift(tr('m_link_done', { n: bs.length, proxy: px.name }));
   return rep;
 });

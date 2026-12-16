@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [2.3.0] - 2026-12-15
-
 ### Added
 
 - Update the server engine to the newest build of the same Minecraft version (Paper, Purpur, Folia, Velocity, BungeeCord) from the instance **Settings** tab. The new file is verified against the provider's checksum, an instance backup can be made first, and the previous build can be restored.
@@ -18,9 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A **Backups** card in the instance settings lists your backups and restores one with a click. The replaced instance folder is kept in `backups/_before-restore`, and a broken archive changes nothing.
 - Official Paper and Velocity logos next to matching instances, loaded unmodified from PaperMC's servers under their art-asset terms. They can be turned off in **Settings**.
 - Screenshots in the README and automated tests for the core logic and the interface.
+- Drag instances in the sidebar to put them in the order you like. Right-click an instance for a menu: open, start/stop, open folder, settings, and move to top, up, down or bottom.
+- Syntax colors in the editor for JSON, YAML and `.properties` files; the line with a syntax error is highlighted.
+- Choose which servers a proxy links to instead of linking all of them. The choice is remembered.
+
+### Changed
+
+- The **Start** and **Stop** buttons follow the server state: while it runs, Stop is red and Start is greyed out; while it is stopped, Start is green and Stop is greyed out.
+- In the **Errors** tab every error is marked red by severity and is attributed to any installed plugin (orange tag), not only to the plugin under test (red tag). Errors that cannot be attributed keep a grey tag.
 
 ### Fixed
 
+- Linking a proxy no longer breaks `velocity.toml` when an instance name contains a dot, such as `Paper-1.21.4`.
 - Starting a second copy of the app on the same data folder (for example an installed copy and a development build) is refused with a clear message instead of risking damaged instance data and Chromium cache errors.
 - The file list in the **Files** tab now scrolls when it has more entries than fit in the window.
 - The **New instance** button no longer shows a doubled plus sign.

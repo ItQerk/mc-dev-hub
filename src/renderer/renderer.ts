@@ -5,6 +5,7 @@ import { BUILD_TOOLS, BUNDLED, DOWNLOADED, type Credit } from '../shared/credits
 import { api } from './api';
 import { $, ask, esc, guard, ico, menu, modal, toast, type IconName, type MenuItem } from './dom';
 import { lang, setStrings, t } from './i18n';
+import { highlight, syntaxOf } from './highlight';
 import { kindOf, validate, type Problem } from './validate';
 
 type View = 'instance' | 'settings' | 'about' | 'changelog';
@@ -88,7 +89,7 @@ document.addEventListener('error', e => {
 dark.addEventListener('change', () => side());
 
 function side(): void {
-  $('#list').innerHTML = L.map(i => `<div class="inst ${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}">${avatar(i.type)}<div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`).join('')
+  $('#list').innerHTML = L.map(i => `<div class="inst ${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}" draggable="true">${avatar(i.type)}<div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`).join('')
     || `<p class="mut" style="padding:10px">${t('no_instances')}</p>`;
   $('#navSet').classList.toggle('on', view === 'settings');
   $('#navAbout').classList.toggle('on', view === 'about');
@@ -99,6 +100,75 @@ $('#list').onclick = e => {
   const el = (e.target as HTMLElement).closest<HTMLElement>('.inst');
   if (el?.dataset.id) { sel = el.dataset.id; view = 'instance'; cwd = ''; redraw(); }
 };
+/* ---- reordering and context menu of the instance list ---- */
+
+async function moveInstance(id: string, to: number): Promise<void> {
+  const ids = L.map(i => i.id), from = ids.indexOf(id);
+  if (from < 0) return;
+  ids.splice(from, 1);
+  ids.splice(Math.max(0, Math.min(to, ids.length)), 0, id);
+  await api.invoke('instances:reorder', ids);
+  L = ids.map(x => L.find(i => i.id === x)!);
+  side();
+}
+
+let dragId: string | null = null;
+const clearDropMarks = (): void => document.querySelectorAll('.inst.drop-before, .inst.drop-after, .inst.dragging').forEach(e => e.classList.remove('drop-before', 'drop-after', 'dragging'));
+const instAt = (e: Event): HTMLElement | null => (e.target as HTMLElement).closest<HTMLElement>('.inst');
+
+$('#list').addEventListener('dragstart', e => {
+  const el = instAt(e);
+  if (!el?.dataset.id || !e.dataTransfer) return;
+  dragId = el.dataset.id;
+  e.dataTransfer.setData('application/x-mcdh-instance', dragId);
+  e.dataTransfer.effectAllowed = 'move';
+  el.classList.add('dragging');
+});
+$('#list').addEventListener('dragend', () => { dragId = null; clearDropMarks(); });
+$('#list').addEventListener('dragover', e => {
+  if (!dragId) return;
+  e.preventDefault();
+  const el = instAt(e);
+  document.querySelectorAll('.inst.drop-before, .inst.drop-after').forEach(x => x.classList.remove('drop-before', 'drop-after'));
+  if (!el || el.dataset.id === dragId) return;
+  const r = el.getBoundingClientRect();
+  el.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+});
+$('#list').addEventListener('drop', e => {
+  if (!dragId) return;
+  e.preventDefault();
+  const el = instAt(e), id = dragId;
+  dragId = null;
+  const target = el?.dataset.id ? L.findIndex(i => i.id === el.dataset.id) : L.length;
+  const from = L.findIndex(i => i.id === id);
+  clearDropMarks();
+  if (target < 0 || from < 0 || el?.dataset.id === id) return;
+  const after = el ? e.clientY >= el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2 : false;
+  let to = target + (after ? 1 : 0);
+  if (from < to) to--;
+  void guard(() => moveInstance(id, to))();
+});
+
+$('#list').addEventListener('contextmenu', e => {
+  const el = instAt(e), id = el?.dataset.id;
+  const i = L.find(x => x.id === id);
+  if (!i) return;
+  e.preventDefault();
+  const idx = L.indexOf(i), last = L.length - 1, up = run[i.id];
+  const open = (t: Tab): void => { sel = i.id; view = 'instance'; tab = t; cwd = ''; redraw(); };
+  const items: MenuItem[] = [
+    { label: t('ctx_open'), icon: 'terminal', action: () => open('console') },
+    up ? { label: noEmoji(t('btn_stop')), icon: 'stop', danger: true, action: () => { void api.invoke('stop', i.id); } }
+       : { label: noEmoji(t('btn_start')), icon: 'play', action: () => { void api.invoke('start', i.id); } },
+    { label: t('ctx_folder'), icon: 'folder', action: () => { void api.invoke('reveal', i.id, ''); } },
+    { label: t('ctx_settings'), icon: 'sliders', action: () => open('settings') },
+  ];
+  const move = (label: string, icon: IconName, to: number): MenuItem => ({ label, icon, action: () => void guard(() => moveInstance(i.id, to))() });
+  if (idx > 0) items.push(move(t('ctx_top'), 'top', 0), move(t('ctx_up'), 'up', idx - 1));
+  if (idx < last) items.push(move(t('ctx_down'), 'down', idx + 1), move(t('ctx_bottom'), 'bottom', last));
+  menu(e.clientX, e.clientY, items);
+});
+
 $('#nw').onclick = newInst;
 $('#navSet').onclick = () => { view = 'settings'; redraw(); };
 $('#navAbout').onclick = () => { view = 'about'; redraw(); };
@@ -130,7 +200,15 @@ function instanceView(): void {
   $('#bRe').onclick = () => { void api.invoke('restart', i.id); };
   $('#bBk').onclick = () => void guard(async () => { toast(t('backup_creating')); toast(t('backup_saved', { file: await api.invoke('backup', i.id) })); })();
   $('#bBk').oncontextmenu = e => { e.preventDefault(); void api.invoke('openbackups', i.id); };
-  if (i.proxy) $('#bLink').onclick = () => void guard(async () => toast((await api.invoke('link', i.id)).join('\n')))();
+  if (i.proxy) $('#bLink').onclick = () => void guard(async () => {
+    const servers = L.filter(x => !x.proxy);
+    if (!servers.length) { toast(t('link_no_servers')); return; }
+    const ids = await pickServers(i, servers);
+    if (!ids) return;
+    if (!ids.length) { toast(t('link_none_selected')); return; }
+    toast((await api.invoke('link', i.id, ids)).join('\n'));
+    L = await api.invoke('list');
+  })();
   else {
     $('#bDep').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); toast(t('plugin_deployed')); })();
     $('#bDepRe').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); await api.invoke('restart', i.id); })();
@@ -146,9 +224,12 @@ function instanceView(): void {
 function badge(): void {
   const b = document.querySelector<HTMLElement>('#badge');
   if (!b || !sel) return;
-  const up = run[sel] === true;
+  const up = run[sel];
   b.innerHTML = `<span class="dot ${up ? 'up' : ''}"></span>${t(up ? 'status_running' : 'status_stopped')}`;
   b.className = 'pill' + (up ? ' up' : '');
+  const start = document.querySelector<HTMLButtonElement>('#bStart'), stop = document.querySelector<HTMLButtonElement>('#bStop');
+  if (start) { start.disabled = up; start.classList.toggle('pri', !up); }
+  if (stop) { stop.disabled = !up; stop.classList.toggle('stop', up); }
 }
 
 /* ------------------------------------------------------------------ console */
@@ -160,7 +241,7 @@ function append(text: string): void {
   for (const l of text.split(/(?<=\n)/)) {
     const s = document.createElement('span');
     s.textContent = l;
-    s.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub\])/.test(l) ? 'm' : '';
+    s.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub])/.test(l) ? 'm' : '';
     con.appendChild(s);
   }
   while (con.childElementCount > 4000) con.firstChild!.remove();
@@ -259,12 +340,23 @@ const edit = guard(async (rel: string): Promise<void> => {
   if (!id) return;
   const text = await api.invoke('read', id, rel);
   const kind = kindOf(rel);
-  const d = modal(`<h3>${esc(rel)}</h3><textarea spellcheck="false"></textarea>${kind ? '<div class="vbar" id="vbar"></div>' : ''}<div class="row"><button class="pri" id="es">${t('save_ctrl_s')}</button><button id="ec">${t('close')}</button></div>`);
+  const d = modal(`<h3>${esc(rel)}</h3><div class="code"><pre class="hl" aria-hidden="true"></pre><textarea spellcheck="false" wrap="soft"></textarea></div>${kind ? '<div class="vbar" id="vbar"></div>' : ''}<div class="row"><button class="pri" id="es">${t('save_ctrl_s')}</button><button id="ec">${t('close')}</button></div>`);
   d.classList.add('ed');
   const ta = d.querySelector('textarea')!;
   ta.value = text;
   let problem: Problem | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const syn = syntaxOf(rel);
+  const hl = d.querySelector<HTMLElement>('.hl')!, code = d.querySelector<HTMLElement>('.code')!;
+  let raf = 0;
+  const paint = (): void => {
+    if (!syn || ta.value.length > 400_000) { code.classList.add('plain'); return; }
+    code.classList.remove('plain');
+    hl.innerHTML = highlight(syn, ta.value, problem?.line);
+  };
+  const schedulePaint = (): void => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
+  ta.addEventListener('scroll', () => { hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft; });
 
   const goto = (): void => {
     const p = problem;
@@ -278,13 +370,14 @@ const edit = guard(async (rel: string): Promise<void> => {
     ta.scrollTop = Math.max(0, (p.line - 4) * 19.5);
   };
   const check = (): void => {
-    if (!kind) return;
+    if (!kind) { paint(); return; }
     problem = validate(kind, ta.value);
     const bar = d.querySelector<HTMLElement>('#vbar')!;
-    if (!problem) { bar.className = 'vbar ok'; bar.innerHTML = `${ico('check')}<span class="grow">${esc(t('ed_valid', { kind }))}</span>`; return; }
+    if (!problem) { bar.className = 'vbar ok'; bar.innerHTML = `${ico('check')}<span class="grow">${esc(t('ed_valid', { kind }))}</span>`; paint(); return; }
     bar.className = 'vbar bad';
     bar.innerHTML = `${ico('alert')}<span class="grow">${esc(t('ed_invalid', { kind, line: problem.line, col: problem.col, msg: problem.message }))}</span><button id="goto" class="ghost">${t('ed_goto')}</button>`;
     d.querySelector<HTMLElement>('#goto')!.onclick = goto;
+    paint();
   };
   const save = guard(async (): Promise<void> => {
     if (problem && !confirm(t('ed_confirm_save'))) return;
@@ -294,7 +387,7 @@ const edit = guard(async (rel: string): Promise<void> => {
 
   d.querySelector<HTMLElement>('#es')!.onclick = () => { void save(); };
   d.querySelector<HTMLElement>('#ec')!.onclick = () => d.close();
-  ta.oninput = () => { clearTimeout(timer); timer = setTimeout(check, 250); };
+  ta.oninput = () => { schedulePaint(); clearTimeout(timer); timer = setTimeout(check, 250); };
   ta.onkeydown = e => {
     if (e.ctrlKey && e.key === 's') { e.preventDefault(); void save(); }
     if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
@@ -312,7 +405,7 @@ async function errorsView(i: InstanceInfo): Promise<void> {
   $('#body').innerHTML = `<div class="fbar"><label class="chk"><input type="checkbox" id="eonly" ${only ? 'checked' : ''}>${t('err_only_plugin')}</label><span class="grow" style="flex:1"></span>
   <button id="eopen">${ico('folder')}${t('err_open_folder')}</button><button id="eclr" class="danger">${ico('trash')}${t('err_clear')}</button></div>
   <p class="mut" style="margin:0">${t('err_hint')}</p>
-  <div class="errs">${list.length ? list.map(e => `<details class="err"><summary><span class="tag ${e.source}">${esc(e.plugin ?? t('err_server'))}</span><span class="msg">${esc(e.message)}</span><time>${new Date(e.time).toLocaleString(lang)}</time></summary><pre>${esc(e.lines.join('\n'))}</pre></details>`).join('') : `<p class="mut">${t('err_empty')}</p>`}</div>`;
+  <div class="errs">${list.length ? list.map(e => `<details class="err"><summary>${ico('alert', 'lvl')}<span class="tag ${e.source}">${esc(e.plugin ?? t('err_server'))}</span><span class="msg">${esc(e.message)}</span><time>${new Date(e.time).toLocaleString(lang)}</time></summary><pre>${esc(e.lines.join('\n'))}</pre></details>`).join('') : `<p class="mut">${t('err_empty')}</p>`}</div>`;
   $<HTMLInputElement>('#eonly').onchange = ev => { errOnly[i.id] = (ev.target as HTMLInputElement).checked; void tabErrors(i); };
   $('#eopen').onclick = () => { void api.invoke('errors:open', i.id); };
   $('#eclr').onclick = () => void guard(async () => {
@@ -564,6 +657,16 @@ async function aboutPage(): Promise<void> {
     : `<span class="mut">${t('about_contrib_none')}</span>`;
 }
 
+function pickServers(px: InstanceInfo, servers: InstanceInfo[]): Promise<string[] | null> {
+  return new Promise(res => {
+    const chosen = new Set(px.linked ?? servers.map(s => s.id));
+    const d = modal(`<form method="dialog"><h3>${esc(t('link_title', { name: px.name }))}</h3><p class="mut" style="margin-top:0">${esc(t('link_hint'))}</p>
+      <div class="stack">${servers.map(s => `<label class="chk"><input type="checkbox" value="${esc(s.id)}" ${chosen.has(s.id) ? 'checked' : ''}><span>${esc(s.name)} <small class="mut">${esc(s.type)} ${esc(s.version)} · ${t('port')} ${s.port}</small></span></label>`).join('')}</div>
+      <div class="row"><button value="ok" class="pri">${t('link_apply')}</button><button value="no">${t('cancel')}</button></div></form>`);
+    d.addEventListener('close', () => res(d.returnValue === 'ok' ? [...d.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked')].map(x => x.value) : null));
+  });
+}
+
 function confirmEngine(title: string, text: string): Promise<{ backup: boolean } | null> {
   return new Promise(res => {
     const d = modal(`<form method="dialog"><h3>${esc(title)}</h3><p class="mut" style="margin-top:0;white-space:pre-line">${esc(text)}</p>
@@ -582,7 +685,7 @@ function inline(text: string): string {
   return esc(text)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
+    .replace(/\[([^\]]+)]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
 }
 
 function sectionsHtml(r: ChangelogRelease): string {

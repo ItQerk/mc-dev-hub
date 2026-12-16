@@ -28,6 +28,8 @@ export interface Instance {
   /** Build number of the installed engine jar, when known */
   build?: string;
   /** The previous jar kept as server.jar.bak after an engine update */
+  /** For proxies: ids of the servers chosen the last time they were linked */
+  linked?: string[];
   prev?: { version?: string; build?: string; sha256?: string; verified?: boolean };
 }
 
@@ -54,7 +56,8 @@ export interface ErrorEntry {
   level: 'ERROR' | 'SEVERE' | 'FATAL';
   /** Name of the plugin the error was attributed to, if any */
   plugin: string | null;
-  source: 'plugin' | 'server';
+  /** plugin = the plugin under test, other = another installed plugin, server = not attributed */
+  source: 'plugin' | 'other' | 'server';
   message: string;
   lines: string[];
 }
@@ -158,7 +161,7 @@ export interface InvokeMap {
   reveal: [[id: string, rel: string], void];
   backup: [[id: string], string];
   openbackups: [[id: string], void];
-  link: [[proxyId: string], string[]];
+  link: [[proxyId: string, serverIds: string[]], string[]];
   'app:version': [[], { version: string; packaged: boolean }];
   'update:check': [[], void];
   'update:download': [[], void];
@@ -171,6 +174,7 @@ export interface InvokeMap {
   'engine:check': [[id: string], EngineCheck];
   'engine:update': [[id: string], string];
   'engine:rollback': [[id: string], void];
+  'instances:reorder': [[ids: string[]], void];
   'engine:switch': [[id: string, version: string], string];
   'backups:list': [[id: string], BackupInfo[]];
   'backups:restore': [[id: string, file: string], void];

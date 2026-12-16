@@ -15,6 +15,10 @@ export interface PluginIdentity {
 const identCache = new Map<string, { mtime: number; ident: PluginIdentity | null }>();
 
 /** Reads name and main class package from plugin.yml / paper-plugin.yml inside a plugin jar. */
+const SERVER_PACKAGES = /^(?:net\.minecraft|org\.bukkit|org\.spigotmc|io\.papermc|com\.mojang|com\.destroystokyo|ca\.spottedleaf|java|javax|jdk|sun)(?:\.|$)/;
+/** A package prefix is only usable for attribution when it is specific to the plugin. */
+const usablePackage = (pkg: string): string => (pkg.includes('.') && !SERVER_PACKAGES.test(pkg) ? pkg : '');
+
 export function readPluginIdentity(jarPath: string): PluginIdentity | null {
   try {
     const st = fs.statSync(jarPath);
@@ -29,7 +33,7 @@ export function readPluginIdentity(jarPath: string): PluginIdentity | null {
       const y = YAML.parse(strFromU8(raw)) as { name?: unknown; main?: unknown } | null;
       if (y && typeof y.name === 'string') {
         const parts = String(y.main ?? '').split('.'); parts.pop();
-        ident = { name: y.name, pkg: parts.slice(0, 3).join('.'), jar: path.basename(jarPath) };
+        ident = { name: y.name, pkg: usablePackage(parts.slice(0, 3).join('.')), jar: path.basename(jarPath) };
       }
     }
     identCache.set(jarPath, { mtime: st.mtimeMs, ident });
@@ -39,7 +43,7 @@ export function readPluginIdentity(jarPath: string): PluginIdentity | null {
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const LEVEL = /\b(ERROR|SEVERE|FATAL)\b/;
-const PREFIX = /^(?:\[[^\]]*\]\s*)+:?\s?/;
+const PREFIX = /^(?:\[[^\]]*]\s*)+:?\s?/;
 const FRAME = /^\s+at\s|^Caused by:|^\s*\.\.\. \d+ more|^\s*Suppressed:/;
 const EXC = /^(?:[\w$]+\.)*[\w$]*(?:Exception|Error|Throwable)\b/;
 const MAX_LINES = 150;
@@ -57,7 +61,11 @@ export class ErrorTracker {
   private partial = new Map<string, string>();
   private timers = new Map<string, NodeJS.Timeout>();
 
-  constructor(private readonly dir: string, private readonly emit: (id: string, e: ErrorEntry) => void) {}
+  constructor(
+    private readonly dir: string,
+    private readonly emit: (id: string, e: ErrorEntry) => void,
+    private readonly pluginsDir: (inst: Instance) => string = () => '',
+  ) {}
 
   /** Feeds a chunk of raw server output. */
   feed(inst: Instance, chunk: string): void {
@@ -107,22 +115,36 @@ export class ErrorTracker {
     const p = this.pending.get(inst.id);
     if (!p) return;
     this.pending.delete(inst.id);
-    const ident = inst.pluginJar ? readPluginIdentity(inst.pluginJar) : null;
-    const text = p.lines.join('\n');
-    const mine = !!ident && (
-      text.includes(`[${ident.name}]`) ||
-      new RegExp(`\\b${reEsc(ident.name)}\\b(?: v?\\d|\\.jar)`).test(text) ||
-      text.includes(ident.jar) ||
-      (ident.pkg !== '' && text.includes(`at ${ident.pkg}.`))
-    );
-    this.store(inst, p, mine ? ident!.name : null);
+    this.store(inst, p, this.attribute(inst, p.lines.join('\n')));
   }
 
-  private store(inst: Instance, p: Pending, plugin: string | null): void {
+  /** Finds the plugin an error belongs to: the plugin under test first, then any other installed plugin. */
+  private attribute(inst: Instance, text: string): { name: string; mine: boolean } | null {
+    const matches = (i: PluginIdentity): boolean =>
+      text.includes(`[${i.name}]`) ||
+      new RegExp(`\\b${reEsc(i.name)}\\b(?: v?\\d|\\.jar)`).test(text) ||
+      text.includes(i.jar) ||
+      (i.pkg !== '' && text.includes(`at ${i.pkg}.`));
+    const mine = inst.pluginJar ? readPluginIdentity(inst.pluginJar) : null;
+    if (mine && matches(mine)) return { name: mine.name, mine: true };
+    for (const other of this.installed(inst)) if (other.name !== mine?.name && matches(other)) return { name: other.name, mine: false };
+    return null;
+  }
+
+  private installed(inst: Instance): PluginIdentity[] {
+    const dir = this.pluginsDir(inst);
+    if (!dir) return [];
+    try {
+      return fs.readdirSync(dir).filter(f => f.toLowerCase().endsWith('.jar'))
+        .map(f => readPluginIdentity(path.join(dir, f))).filter((i): i is PluginIdentity => i !== null);
+    } catch { return []; }
+  }
+
+  private store(inst: Instance, p: Pending, found: { name: string; mine: boolean } | null): void {
     const message = (p.lines[0] ?? '').replace(PREFIX, '').trim().slice(0, 300) || 'Error';
     const entry: ErrorEntry = {
       id: crypto.randomUUID(), time: p.time, instanceId: inst.id, level: p.level,
-      plugin, source: plugin ? 'plugin' : 'server', message, lines: p.lines,
+      plugin: found?.name ?? null, source: found ? (found.mine ? 'plugin' : 'other') : 'server', message, lines: p.lines,
     };
     const d = this.folder(inst);
     fs.mkdirSync(d, { recursive: true });
@@ -130,7 +152,7 @@ export class ErrorTracker {
     try { if (fs.statSync(jsonl).size > MAX_FILE) fs.renameSync(jsonl, jsonl + '.old'); } catch { /* no file yet */ }
     fs.appendFileSync(jsonl, JSON.stringify(entry) + '\n');
     fs.appendFileSync(path.join(d, 'errors.log'),
-      `[${entry.time}] [${entry.level}] [${plugin ? 'PLUGIN ' + plugin : 'SERVER'}]\n${p.lines.join('\n')}\n\n`);
+      `[${entry.time}] [${entry.level}] [${found ? (found.mine ? 'PLUGIN ' : 'OTHER PLUGIN ') + found.name : 'SERVER'}]\n${p.lines.join('\n')}\n\n`);
     this.emit(inst.id, entry);
   }
 

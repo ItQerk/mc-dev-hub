@@ -239,5 +239,17 @@
   "m_bk_invalid": "Invalid backup file",
   "m_bk_restored": "Restored backup {file}. The previous folder is kept in backups/_before-restore.",
   "m_engine_bad_version": "Invalid version",
-  "m_already_running": "MC Dev Hub is already running (another copy uses the same data folder). Close it first."
+  "m_already_running": "MC Dev Hub is already running (another copy uses the same data folder). Close it first.",
+  "ctx_open": "Open",
+  "ctx_folder": "Open folder",
+  "ctx_settings": "Settings",
+  "ctx_top": "Move to top",
+  "ctx_up": "Move up",
+  "ctx_down": "Move down",
+  "ctx_bottom": "Move to bottom",
+  "link_title": "Link servers to {name}",
+  "link_hint": "Choose the servers this proxy connects to. The first one in the list is the default server (change the order by dragging instances in the sidebar).",
+  "link_apply": "Link",
+  "link_no_servers": "There are no server instances to link.",
+  "link_none_selected": "Select at least one server."
 }

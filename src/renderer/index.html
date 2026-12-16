@@ -140,7 +140,15 @@ dialog h3{margin:0 0 16px;font-size:17px}
 @keyframes pop{from{opacity:0;transform:translateY(6px) scale(.97)}}
 dialog.ed{width:82vw;height:82vh;flex-direction:column}
 dialog.ed[open]{display:flex}
-dialog.ed textarea{flex:1;margin:4px 0 0;font:13px/1.5 "JetBrains Mono","Cascadia Code",Consolas,monospace;white-space:pre;resize:none;background:var(--term);color:var(--termtx);border-radius:12px;padding:14px}
+dialog.ed .code{position:relative;flex:1;min-height:0;margin:4px 0 0;border-radius:12px;background:var(--term);border:1px solid var(--line);overflow:hidden}
+.code pre.hl,.code textarea{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:14px;border:0;border-radius:0;font:13px/1.5 "JetBrains Mono","Cascadia Code",Consolas,monospace;letter-spacing:0;tab-size:2;white-space:pre;overflow:auto}
+.code pre.hl{overflow:hidden;pointer-events:none;color:var(--termtx)}
+.code textarea{background:transparent;color:transparent;caret-color:var(--termtx);resize:none;box-shadow:none!important;outline:none}
+.code textarea::selection{background:#3b82f666}
+.code.plain pre.hl{display:none}
+.code.plain textarea{color:var(--termtx)}
+.sy-key{color:#7dd3fc}.sy-str{color:#86efac}.sy-num{color:#fbbf24}.sy-kw{color:#c4b5fd}.sy-com{color:#6b7a89}.sy-pun{color:#94a3b8}.sy-anchor{color:#f0abfc}
+.eline{display:inline-block;min-width:100%;background:color-mix(in srgb,var(--red) 24%,transparent)}
 .row{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-direction:row-reverse}
 .grid{display:grid;gap:14px}
 
@@ -175,6 +183,9 @@ dialog.ed textarea{flex:1;margin:4px 0 0;font:13px/1.5 "JetBrains Mono","Cascadi
 .tag{font-size:11px;font-weight:600;padding:2px 9px;border-radius:20px;white-space:nowrap}
 .tag.plugin{background:color-mix(in srgb,var(--red) 16%,transparent);color:var(--red)}
 .tag.server{background:var(--pan2);color:var(--mut)}
+.tag.other{background:color-mix(in srgb,var(--yel) 18%,transparent);color:var(--yel)}
+.err{border-left:3px solid var(--red)}
+.err .lvl{color:var(--red);flex:none}
 .cnt{margin-left:6px;font-size:11px;font-weight:600;background:var(--red);color:#fff;border-radius:20px;padding:0 7px}
 .people{display:flex;flex-wrap:wrap;gap:10px}
 .person{display:flex;align-items:center;gap:10px;padding:8px 14px 8px 8px;border:1px solid var(--line);border-radius:14px;background:var(--pan)}
@@ -197,6 +208,11 @@ a.ext{color:var(--ac);cursor:pointer;text-decoration:none}a.ext:hover{text-decor
 .av img{width:28px;height:28px;object-fit:contain}
 details#engSw summary{cursor:pointer;color:var(--mut)}
 details#engSw summary:hover{color:var(--tx)}
+.inst.dragging{opacity:.4}
+.inst.drop-before{box-shadow:0 -2px 0 0 var(--ac)}
+.inst.drop-after{box-shadow:0 2px 0 0 var(--ac)}
+button.stop{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
+button.stop:hover{background:var(--red);border-color:var(--red);filter:brightness(1.1)}
 </style></head>
 <body>
 <aside>

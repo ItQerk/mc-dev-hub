@@ -239,5 +239,17 @@
   "m_bk_invalid": "Niepoprawny plik kopii zapasowej",
   "m_bk_restored": "Przywrócono kopię {file}. Poprzedni folder zachowano w backups/_before-restore.",
   "m_engine_bad_version": "Niepoprawna wersja",
-  "m_already_running": "MC Dev Hub jest już uruchomiony (inna kopia używa tego samego folderu danych). Zamknij ją najpierw."
+  "m_already_running": "MC Dev Hub jest już uruchomiony (inna kopia używa tego samego folderu danych). Zamknij ją najpierw.",
+  "ctx_open": "Otwórz",
+  "ctx_folder": "Otwórz folder",
+  "ctx_settings": "Ustawienia",
+  "ctx_top": "Przenieś na górę",
+  "ctx_up": "Przenieś wyżej",
+  "ctx_down": "Przenieś niżej",
+  "ctx_bottom": "Przenieś na dół",
+  "link_title": "Połącz serwery z {name}",
+  "link_hint": "Wybierz serwery, z którymi łączy się to proxy. Pierwszy z listy jest serwerem domyślnym (kolejność zmienisz przeciągając instancje w panelu bocznym).",
+  "link_apply": "Połącz",
+  "link_no_servers": "Brak instancji serwerów do połączenia.",
+  "link_none_selected": "Zaznacz co najmniej jeden serwer."
 }
