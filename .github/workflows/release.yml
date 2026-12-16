@@ -67,8 +67,7 @@ jobs:
         run: |
           v=$(node -p "require('./package.json').version")
           node scripts/release-notes.mjs "$v" > notes.md
-          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$v" --jq '.id')
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" --field "body=$(cat notes.md)"
+          gh release edit "v$v" --notes-file notes.md
 
       - name: Publish SHA-256 checksums
         shell: pwsh
