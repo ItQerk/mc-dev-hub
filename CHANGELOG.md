@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [2.1.0] - 2026-12-16
-
 ### Added
 
 - Update the server engine to the newest build of the same Minecraft version (Paper, Purpur, Folia, Velocity, BungeeCord) from the instance **Settings** tab. The new file is verified against the provider's checksum, an instance backup can be made first, and the previous build can be restored.
