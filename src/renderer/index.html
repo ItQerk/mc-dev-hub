@@ -118,11 +118,11 @@ table.files{width:100%;border-collapse:collapse}
 .files td:last-child{width:1%;padding:4px 8px}
 .fn{display:flex;align-items:center;gap:11px}
 .x-dir{color:var(--yel)}.x-jar{color:var(--vio)}.x-cfg{color:var(--blue)}.x-log{color:var(--dim)}.x-def{color:var(--mut)}
-.menu{position:fixed;z-index:50;min-width:210px;background:var(--pan);border:1px solid var(--line2);border-radius:12px;padding:5px;box-shadow:var(--sh);animation:pop .12s ease-out}
+.menu{position:fixed;z-index:50;min-width:168px;background:var(--pan);border:1px solid var(--line2);border-radius:10px;padding:4px;box-shadow:var(--sh);animation:pop .12s ease-out}
 select option{background:var(--pan);color:var(--tx)}
 .menu{max-height:60vh;overflow:auto}
 .menu button.cur{color:var(--ac)}
-.menu button{width:100%;justify-content:flex-start;border:0;background:none;padding:8px 10px;border-radius:7px}
+.menu button{width:100%;justify-content:flex-start;border:0;background:none;padding:5px 9px;gap:8px;font-size:13px;border-radius:6px}
 .menu button:hover{background:var(--hover)}
 .menu .danger:hover{background:color-mix(in srgb,var(--red) 14%,transparent)}
 
@@ -213,11 +213,30 @@ details#engSw summary:hover{color:var(--tx)}
 .inst.drop-after{box-shadow:0 2px 0 0 var(--ac)}
 button.stop{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
 button.stop:hover{background:var(--red);border-color:var(--red);filter:brightness(1.1)}
+.menu .i{width:14px;height:14px}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 2px}
+.menu .mrow{display:flex;gap:2px}
+.menu .mrow button{width:auto;flex:1;justify-content:center;padding:5px 0}
+.sec{display:flex;align-items:center;justify-content:space-between;padding-right:12px}
+.sec button{padding:3px}
+.grp{display:flex;align-items:center;gap:6px;padding:6px 8px;margin-top:4px;border-radius:8px;cursor:pointer;color:var(--mut);font-size:12.5px;font-weight:600;user-select:none}
+.grp:hover{background:var(--pan2);color:var(--tx)}
+.grp .gname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grp .gcount{font-size:11px;color:var(--dim);font-weight:500}
+.grp .chev{transition:transform .15s;flex:none}
+.grp.closed .chev{transform:rotate(-90deg)}
+.grp.drop-into{outline:2px dashed var(--ac);outline-offset:-2px}
+.inst.in-group{margin-left:12px}
+input[type=radio]{width:17px;height:17px;padding:0;accent-color:var(--ac);flex:none}
+.grp .gact{display:none;gap:2px}
+.grp:hover .gact{display:flex}
+.grp:hover .gcount{display:none}
+.grp .gact button{padding:2px}
 </style></head>
 <body>
 <aside>
   <div class="brand"><div class="logo"></div><span>MC Dev Hub</span></div>
-  <div class="sec" id="secInst"></div>
+  <div class="sec"><span id="secInst"></span><button id="newGroup" class="ghost icon"></button></div>
   <div id="list"></div>
   <div class="foot">
     <div id="upd"></div>

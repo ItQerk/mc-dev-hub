@@ -5,13 +5,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import archiver from 'archiver';
+import { randomBytes } from 'node:crypto';
 import type { AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
 import type { AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
 import { ENGINE_LABEL, REPO_NAME, REPO_OWNER } from '../shared/constants';
 import { listBackups, restoreBackup } from './backups';
 import { ErrorTracker } from './errors';
+import { pluginStatus } from './pluginjar';
+import { classifyUpdateError } from './updateErrors';
+import { cleanGroups, dropUnknownGroups, moveInstance, startOrder, stopOrder } from './groups';
 import { acquireDataLock, releaseDataLock } from './lock';
-import { linkBungee, linkVelocity } from './proxy';
+import { configurePaperProxy, linkBungee, linkVelocity } from './proxy';
 import { cleanEnv, isDownloadAllowed, isExternalAllowed, newHash, parseDigest, parseSums, sha256File, type Expected } from './security';
 
 const fsp = fs.promises;
@@ -50,8 +54,8 @@ const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException)
 const dir = (i: Instance): string => path.join(INST, i.name);
 /**
  * Sends an event to the app window.
- * @param channel
- * @param args
+ * @param c Channel name
+ * @param a Arguments
  */
 const send = <K extends keyof EventMap>(channel: K, ...args: EventMap[K]): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
@@ -82,7 +86,7 @@ const patch = async (f: string, re: RegExp, to: string): Promise<void> => fsp.wr
 const LANG_USER = path.join(ROOT, 'lang'); fs.mkdirSync(LANG_USER, { recursive: true });
 const SET = path.join(ROOT, 'settings.json');
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return null; } };
-const settings: AppSettings = { autoUpdate: true, strictChecksums: false, engineLogos: true, ...(readJson<Partial<AppSettings>>(SET) ?? {}) };
+const settings: AppSettings = { autoUpdate: true, strictChecksums: false, engineLogos: true, groups: [], ...(readJson<Partial<AppSettings>>(SET) ?? {}) };
 const saveSettings = () => fs.writeFileSync(SET, JSON.stringify(settings, null, 2));
 const langDirs = [path.join(__dirname, 'lang'), LANG_USER];
 /**
@@ -117,7 +121,7 @@ let STR: Record<string, string> | null = null;
  * @param k
  * @param [v]
  */
-const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)}/g, (_, n: string) => String(v[n] ?? '')); };
+const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)\}/g, (_, n: string) => String(v[n] ?? '')); };
 function handle<K extends keyof InvokeMap>(
   channel: K,
   fn: (...args: InvokeMap[K][0]) => InvokeMap[K][1] | Promise<InvokeMap[K][1]>,
@@ -153,6 +157,7 @@ handle('open:external', async (url) => {
 });
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
 /**
  * Appends text to the instance console (ANSI codes stripped) and forwards it to the window.
  * @param id
@@ -225,9 +230,6 @@ async function jarSource(type: Engine, ver: string): Promise<Source> {
 /**
  * Downloads a file from a trusted host, verifies it against the expected checksum and
  * deletes it when it does not match. Always returns the SHA-256 of the file.
- * @param url
- * @param dest
- * @param expected
  * @param label Human readable name used in messages
  */
 async function download(url: string, dest: string, expected: Expected | null, label: string): Promise<DownloadResult> {
@@ -294,11 +296,19 @@ handle('create', async (o) => {
   }
   instances.push(inst); save(); return inst;
 });
-handle('instances:reorder', (ids) => {
-  if (ids.length !== instances.length || new Set(ids).size !== ids.length || !ids.every(id => find(id))) throw new Error('Invalid order');
-  instances = ids.map(id => get(id));
+handle('instances:move', (id, group, beforeId) => {
+  if (group !== null && !settings.groups.some(g => g.id === group)) throw new Error('Unknown group');
+  instances = moveInstance(instances, id, group, beforeId);
   save();
 });
+
+handle('groups:set', (groups) => {
+  settings.groups = cleanGroups(groups);
+  saveSettings();
+  if (dropUnknownGroups(instances, settings.groups)) save();
+});
+
+handle('plugin:status', (id) => { const i = get(id); return pluginStatus(i.pluginJar, path.join(dir(i), 'plugins')); });
 
 handle('engine:check', async (id): Promise<EngineCheck> => {
   const inst = get(id);
@@ -467,10 +477,9 @@ function pick(list: JavaInfo[], need: number): JavaInfo | null {
 /**
  * Downloads and extracts Zulu JDK.
  * @param major
- * @param logId
  * @returns Path to the java executable
  */
-async function installZulu(major: number, logId?: string): Promise<string> {
+async function installZuluNow(major: number, logId?: string): Promise<string> {
   const base = path.join(ROOT, 'java', `zulu-${major}`);
   const have = findHome(base, 5); if (have) return javaBin(have);
   const osn = ({ win32: 'windows', darwin: 'macos', linux: 'linux' } as Record<string, string>)[process.platform] ?? 'linux';
@@ -494,6 +503,14 @@ async function installZulu(major: number, logId?: string): Promise<string> {
   const home = findHome(base, 5); if (!home) throw new Error(tr('m_java_missing_archive'));
   return javaBin(home);
 }
+const zuluJobs = new Map<number, Promise<string>>();
+/** Same as installZuluNow, but concurrent requests for one version share a single download. */
+function installZulu(major: number, logId?: string): Promise<string> {
+  let job = zuluJobs.get(major);
+  if (!job) { job = installZuluNow(major, logId).finally(() => zuluJobs.delete(major)); zuluJobs.set(major, job); }
+  return job;
+}
+
 /**
  * Determines which Java to use to start the instance (detect or download).
  * @param i
@@ -638,28 +655,57 @@ handle('backup', async (id) => {
 });
 handle('openbackups', (id) => { const d = path.join(BK, get(id).name); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); });
 
+/** Contents of the proxy's forwarding.secret (created when it does not exist yet). */
+async function velocitySecret(proxyDir: string, toml: string): Promise<string> {
+  const name = /^forwarding-secret-file\s*=\s*"([^"]+)"/m.exec(toml)?.[1] ?? 'forwarding.secret';
+  const file = path.join(proxyDir, path.basename(name));
+  try { const s = (await fsp.readFile(file, 'utf8')).trim(); if (s) return s; } catch { /* created below */ }
+  const secret = randomBytes(9).toString('base64url');
+  await fsp.writeFile(file, secret);
+  return secret;
+}
+
 handle('link', async (pid, serverIds) => {
   const px = get(pid), bs = instances.filter(i => !i.proxy && serverIds.includes(i.id)), rep: string[] = [];
   if (!bs.length) return [tr('m_link_none')];
+  const velocity = px.type === 'velocity';
+  const cfg = path.join(dir(px), velocity ? 'velocity.toml' : 'config.yml');
+  if (!exists(cfg)) return [tr('m_link_runfirst', { file: path.basename(cfg) })];
+  const text = await fsp.readFile(cfg, 'utf8');
+  const secret = velocity ? await velocitySecret(dir(px), text) : undefined;
   const ports: Record<string, string | number> = {};
   for (const b of bs) {
-    const pr = path.join(dir(b), 'server.properties'), sp = path.join(dir(b), 'spigot.yml');
+    const pr = path.join(dir(b), 'server.properties'), pg = path.join(dir(b), 'config', 'paper-global.yml'), sp = path.join(dir(b), 'spigot.yml');
     if (exists(pr)) {
       const m = (await fsp.readFile(pr, 'utf8')).match(/^server-port=(\d+)/m); ports[b.id] = m ? m[1]! : b.port;
       await patch(pr, /^online-mode=.*$/m, 'online-mode=false');
     } else ports[b.id] = b.port;
-    if (exists(sp)) await patch(sp, /bungeecord:\s*false/, 'bungeecord: true');
-    else rep.push(tr('m_link_spigot', { name: b.name }));
+    if (exists(pg)) await fsp.writeFile(pg, configurePaperProxy(await fsp.readFile(pg, 'utf8'), { mode: velocity ? 'velocity' : 'bungee', onlineMode: false, secret }));
+    else if (velocity) rep.push(tr('m_link_paperglobal', { name: b.name }));
+    if (!velocity) {
+      if (exists(sp)) await patch(sp, /bungeecord:\s*false/, 'bungeecord: true');
+      else if (!exists(pg)) rep.push(tr('m_link_spigot', { name: b.name }));
+    }
   }
-  const cfg = path.join(dir(px), px.type === 'velocity' ? 'velocity.toml' : 'config.yml');
-  if (!exists(cfg)) return [tr('m_link_runfirst', { file: path.basename(cfg) })];
   const targets = bs.map(b => ({ name: b.name, port: ports[b.id] ?? b.port }));
-  const text = await fsp.readFile(cfg, 'utf8');
-  await fsp.writeFile(cfg, px.type === 'velocity' ? linkVelocity(text, targets) : linkBungee(text, targets));
+  await fsp.writeFile(cfg, velocity ? linkVelocity(text, targets) : linkBungee(text, targets));
   px.linked = bs.map(b => b.id);
   save();
   rep.unshift(tr('m_link_done', { n: bs.length, proxy: px.name }));
   return rep;
+});
+
+handle('group:start', async (gid) => {
+  if (!settings.groups.some(g => g.id === gid)) throw new Error('Unknown group');
+  for (const i of startOrder(instances.filter(x => x.group === gid))) {
+    if (procs[i.id] || starting[i.id]) continue;
+    await start(i.id);
+    await new Promise<void>(r => setTimeout(r, 800));
+  }
+});
+
+handle('group:stop', (gid) => {
+  for (const i of stopOrder(instances.filter(x => x.group === gid))) stop(i.id);
 });
 
 handle('errors:list', (id) => tracker.list(get(id)));
@@ -697,6 +743,13 @@ const updater = autoUpdater;
 const canUpdate = (): boolean =>
   app.isPackaged && !!updater && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
 let verifiedUpdate = false;
+
+/** Short, actionable text for an updater error (offline, no release yet, rate limit); otherwise the raw first line. */
+function updateError(e: unknown): string {
+  const msg = errMsg(e).split('\n')[0] ?? '';
+  const kind = classifyUpdateError(msg);
+  return kind === 'other' ? msg : tr(`m_upd_err_${kind}`, { msg });
+}
 
 const GH_HEADERS = { 'User-Agent': 'MCDevHub', Accept: 'application/vnd.github+json' };
 
@@ -738,15 +791,15 @@ if (updater) {
       .then(() => { verifiedUpdate = true; upd({ state: 'ready', version: e.version }); })
       .catch(err => upd({ state: 'error', message: errMsg(err), verify: true }));
   });
-  updater.on('error', e => upd({ state: 'error', message: errMsg(e).split('\n')[0] ?? '' }));
+  updater.on('error', e => upd({ state: 'error', message: updateError(e) }));
 }
 handle('changelog:get', () => { try { return fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch { return ''; } });
 handle('app:version', () => ({ version: app.getVersion(), packaged: app.isPackaged }));
 handle('update:check', async () => {
   if (!canUpdate() || !updater) { upd({ state: 'dev' }); return; }
-  try { await updater.checkForUpdates(); } catch (e) { upd({ state: 'error', message: errMsg(e).split('\n')[0] ?? '' }); }
+  try { await updater.checkForUpdates(); } catch (e) { upd({ state: 'error', message: updateError(e) }); }
 });
-handle('update:download', async () => { try { await updater?.downloadUpdate(); } catch (e) { upd({ state: 'error', message: errMsg(e) }); } });
+handle('update:download', async () => { try { await updater?.downloadUpdate(); } catch (e) { upd({ state: 'error', message: updateError(e) }); } });
 handle('update:install', async () => {
   if (!verifiedUpdate) throw new Error(tr('m_upd_unverified'));
   const ids = Object.keys(procs);

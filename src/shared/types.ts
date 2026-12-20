@@ -28,9 +28,17 @@ export interface Instance {
   /** Build number of the installed engine jar, when known */
   build?: string;
   /** The previous jar kept as server.jar.bak after an engine update */
+  /** Id of the sidebar group the instance belongs to */
+  group?: string;
   /** For proxies: ids of the servers chosen the last time they were linked */
   linked?: string[];
   prev?: { version?: string; build?: string; sha256?: string; verified?: boolean };
+}
+
+export interface InstanceGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
 }
 
 export interface InstanceInfo extends Instance {
@@ -45,6 +53,8 @@ export interface AppSettings {
   strictChecksums: boolean;
   /** Show engine logos (loaded from the projects' own servers) */
   engineLogos: boolean;
+  /** Sidebar groups, in display order */
+  groups: InstanceGroup[];
   /** App version the "What's new" dialog was last shown for */
   lastSeenVersion?: string;
 }
@@ -96,6 +106,22 @@ export interface BackupInfo {
   name: string;
   size: number;
   mtime: number;
+}
+
+export interface JarInfo {
+  file: string;
+  name: string | null;
+  version: string | null;
+  size: number;
+  mtime: number;
+  sha256: string;
+}
+
+export interface PluginStatus {
+  state: 'none' | 'missing-build' | 'not-deployed' | 'up-to-date' | 'different';
+  path: string;
+  build: JarInfo | null;
+  deployed: JarInfo | null;
 }
 
 export interface FileEntry {
@@ -174,8 +200,12 @@ export interface InvokeMap {
   'engine:check': [[id: string], EngineCheck];
   'engine:update': [[id: string], string];
   'engine:rollback': [[id: string], void];
-  'instances:reorder': [[ids: string[]], void];
+  'instances:move': [[id: string, group: string | null, before: string | null], void];
+  'groups:set': [[groups: InstanceGroup[]], void];
+  'group:start': [[groupId: string], void];
+  'group:stop': [[groupId: string], void];
   'engine:switch': [[id: string, version: string], string];
+  'plugin:status': [[id: string], PluginStatus];
   'backups:list': [[id: string], BackupInfo[]];
   'backups:restore': [[id: string, file: string], void];
   'backups:delete': [[id: string, file: string], void];

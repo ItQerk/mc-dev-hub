@@ -1,9 +1,9 @@
-import type { AppSettings, Engine, ErrorEntry, FileEntry, InstanceInfo, LangEntry, UpdateState } from '../shared/types';
+import type { AppSettings, Engine, ErrorEntry, FileEntry, InstanceGroup, InstanceInfo, LangEntry, PluginStatus, UpdateState } from '../shared/types';
 import { parseChangelog, type ChangelogRelease } from '../shared/changelog';
 import { AUTHOR, ENGINE_LABEL, REPO_URL } from '../shared/constants';
 import { BUILD_TOOLS, BUNDLED, DOWNLOADED, type Credit } from '../shared/credits';
 import { api } from './api';
-import { $, ask, esc, guard, ico, menu, modal, toast, type IconName, type MenuItem } from './dom';
+import { $, ask, esc, guard, ico, menu, modal, toast, type IconName, type MenuEntry, type MenuItem } from './dom';
 import { lang, setStrings, t } from './i18n';
 import { highlight, syntaxOf } from './highlight';
 import { kindOf, validate, type Problem } from './validate';
@@ -18,6 +18,7 @@ let tab: Tab = 'console';
 let cwd = '';
 let langs: LangEntry[] = [];
 let logos = true;
+let groups: InstanceGroup[] = [];
 const run: Record<string, boolean> = {};
 const errOnly: Record<string, boolean> = {};
 const hist: string[] = [];
@@ -47,6 +48,7 @@ async function loadLang(code?: string): Promise<void> {
   document.documentElement.lang = r.code;
   $('#nw span').textContent = t('new_instance').replace(/^\+\s*/, '');
   $('#secInst').textContent = t('instances');
+  $('#newGroup').title = t('grp_new');
   $('#navSet').innerHTML = ico('sliders') + t('nav_settings');
   $('#navAbout').innerHTML = ico('info') + t('nav_about');
   $('#navLog').innerHTML = ico('file') + t('nav_changelog');
@@ -88,33 +90,134 @@ document.addEventListener('error', e => {
 }, true);
 dark.addEventListener('change', () => side());
 
+const groupOf = (i: InstanceInfo): InstanceGroup | undefined => groups.find(g => g.id === i.group);
+const newId = (): string => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const saveGroups = (): Promise<void> => api.invoke('groups:set', groups);
+
+function instHtml(i: InstanceInfo, inGroup: boolean): string {
+  return `<div class="inst ${inGroup ? 'in-group ' : ''}${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}" draggable="true">${avatar(i.type)}<div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`;
+}
+
 function side(): void {
-  $('#list').innerHTML = L.map(i => `<div class="inst ${i.id === sel && view === 'instance' ? 'on' : ''}" data-id="${esc(i.id)}" draggable="true">${avatar(i.type)}<div class="tx"><b>${esc(i.name)}</b><small>${i.type} ${esc(i.version)} · ${t('port')} ${i.port}</small></div><span class="dot ${run[i.id] ? 'up' : ''}"></span></div>`).join('')
-    || `<p class="mut" style="padding:10px">${t('no_instances')}</p>`;
+  const parts = L.filter(i => !groupOf(i)).map(i => instHtml(i, false));
+  for (const g of groups) {
+    const members = L.filter(i => i.group === g.id);
+    parts.push(`<div class="grp ${g.collapsed ? 'closed' : ''}" data-g="${esc(g.id)}">${ico('chevd', 'chev')}<span class="gname">${esc(g.name)}</span>${members.some(i => run[i.id]) ? '<span class="dot up"></span>' : ''}<span class="gcount">${members.length}</span><span class="gact"><button class="ghost icon" data-act="start" title="${esc(t('grp_start_all'))}">${ico('play')}</button><button class="ghost icon" data-act="stop" title="${esc(t('grp_stop_all'))}">${ico('stop')}</button></span></div>`);
+    if (!g.collapsed) parts.push(...members.map(i => instHtml(i, true)));
+  }
+  $('#list').innerHTML = parts.join('') || `<p class="mut" style="padding:10px">${t('no_instances')}</p>`;
   $('#navSet').classList.toggle('on', view === 'settings');
   $('#navAbout').classList.toggle('on', view === 'about');
   $('#navLog').classList.toggle('on', view === 'changelog');
 }
 
 $('#list').onclick = e => {
-  const el = (e.target as HTMLElement).closest<HTMLElement>('.inst');
+  const target = e.target as HTMLElement;
+  const gh = target.closest<HTMLElement>('.grp');
+  const act = target.closest<HTMLElement>('[data-act]')?.dataset.act;
+  if (gh?.dataset.g && act) { void guard(() => api.invoke(act === 'start' ? 'group:start' : 'group:stop', gh.dataset.g!))(); return; }
+  if (gh?.dataset.g) {
+    const g = groups.find(x => x.id === gh.dataset.g);
+    if (g) { g.collapsed = !g.collapsed; side(); void saveGroups(); }
+    return;
+  }
+  const el = target.closest<HTMLElement>('.inst');
   if (el?.dataset.id) { sel = el.dataset.id; view = 'instance'; cwd = ''; redraw(); }
 };
-/* ---- reordering and context menu of the instance list ---- */
+/* ---- groups, drag and drop and context menus of the instance list ---- */
 
-async function moveInstance(id: string, to: number): Promise<void> {
-  const ids = L.map(i => i.id), from = ids.indexOf(id);
-  if (from < 0) return;
-  ids.splice(from, 1);
-  ids.splice(Math.max(0, Math.min(to, ids.length)), 0, id);
-  await api.invoke('instances:reorder', ids);
-  L = ids.map(x => L.find(i => i.id === x)!);
+async function moveTo(id: string, group: string | null, before: string | null): Promise<void> {
+  await api.invoke('instances:move', id, group, before);
+  L = await api.invoke('list');
   side();
+}
+const siblings = (i: InstanceInfo): InstanceInfo[] => L.filter(x => (x.group ?? null) === (i.group ?? null));
+const proxyOf = (i: InstanceInfo): InstanceInfo | undefined => (i.proxy ? i : i.group ? L.find(x => x.proxy && x.group === i.group) : undefined);
+
+async function openProxySettings(px: InstanceInfo): Promise<void> {
+  const g = groupOf(px);
+  const servers = L.filter(x => !x.proxy && (!g || x.group === g.id));
+  if (!servers.length) { toast(g ? t('link_no_servers_group', { group: g.name }) : t('link_no_servers')); return; }
+  const ids = await pickServers(px, servers, g?.name);
+  if (!ids) return;
+  if (!ids.length) { toast(t('link_none_selected')); return; }
+  toast((await api.invoke('link', px.id, ids)).join('\n'));
+  L = await api.invoke('list');
+}
+
+function pickGroup(i: InstanceInfo): Promise<{ group: string | null; newName: string } | null> {
+  return new Promise(res => {
+    const opts = [{ id: '', name: t('grp_none') }, ...groups.map(g => ({ id: g.id, name: g.name }))];
+    const d = modal(`<form method="dialog"><h3>${esc(t('grp_pick_title', { name: i.name }))}</h3><div class="stack">
+      ${opts.map(o => `<label class="chk"><input type="radio" name="g" value="${esc(o.id)}" ${(i.group ?? '') === o.id ? 'checked' : ''}>${esc(o.name)}</label>`).join('')}
+      <label class="chk"><input type="radio" name="g" value="__new"><input type="text" id="gnew" placeholder="${esc(t('grp_new_ph'))}" maxlength="40"></label></div>
+      <div class="row"><button value="ok" class="pri">${t('ok')}</button><button value="no">${t('cancel')}</button></div></form>`);
+    const field = d.querySelector<HTMLInputElement>('#gnew')!;
+    field.addEventListener('input', () => { d.querySelector<HTMLInputElement>('input[value="__new"]')!.checked = true; });
+    d.addEventListener('close', () => {
+      if (d.returnValue !== 'ok') { res(null); return; }
+      const v = d.querySelector<HTMLInputElement>('input[name=g]:checked')?.value ?? '';
+      res({ group: v === '' || v === '__new' ? null : v, newName: v === '__new' ? field.value.trim() : '' });
+    });
+  });
+}
+
+async function assignGroup(i: InstanceInfo): Promise<void> {
+  const r = await pickGroup(i);
+  if (!r) return;
+  let group = r.group;
+  if (r.newName) { const g: InstanceGroup = { id: newId(), name: r.newName }; groups.push(g); await saveGroups(); group = g.id; }
+  await moveTo(i.id, group, null);
+}
+
+function groupMenu(x: number, y: number, g: InstanceGroup): void {
+  const at = groups.indexOf(g), px = L.find(i => i.proxy && i.group === g.id);
+  const shift = (by: number): void => { groups.splice(at, 1); groups.splice(at + by, 0, g); side(); void saveGroups(); };
+  const entries: MenuEntry[] = [
+    { label: t('grp_start_all'), icon: 'play', action: () => void guard(() => api.invoke('group:start', g.id))() },
+    { label: t('grp_stop_all'), icon: 'stop', danger: true, action: () => void guard(() => api.invoke('group:stop', g.id))() },
+    { label: t('grp_rename'), icon: 'edit', action: () => void guard(async () => { const n = await ask(t('grp_name_prompt'), g.name); if (n?.trim()) { g.name = n.trim().slice(0, 40); side(); await saveGroups(); } })() },
+  ];
+  if (px) entries.push({ label: t('ctx_proxy'), icon: 'link', action: () => void guard(() => openProxySettings(px))() });
+  entries.push({ label: t('grp_delete'), icon: 'trash', danger: true, action: () => void guard(async () => {
+    if (!confirm(t('grp_delete_confirm', { name: g.name }))) return;
+    groups = groups.filter(x => x !== g);
+    await saveGroups();
+    L = await api.invoke('list');
+    side();
+  })() });
+  const row: MenuItem[] = [];
+  if (at > 0) row.push({ label: t('ctx_up'), icon: 'up', action: () => shift(-1) });
+  if (at < groups.length - 1) row.push({ label: t('ctx_down'), icon: 'down', action: () => shift(1) });
+  if (row.length) entries.push({ sep: true }, { row });
+  menu(x, y, entries);
+}
+
+function instanceMenu(x: number, y: number, i: InstanceInfo): void {
+  const up = run[i.id] === true, px = proxyOf(i);
+  const open = (tb: Tab): void => { sel = i.id; view = 'instance'; tab = tb; cwd = ''; redraw(); };
+  const entries: MenuEntry[] = [
+    { label: t('ctx_open'), icon: 'terminal', action: () => open('console') },
+    up ? { label: noEmoji(t('btn_stop')), icon: 'stop', danger: true, action: () => { void api.invoke('stop', i.id); } }
+       : { label: noEmoji(t('btn_start')), icon: 'play', action: () => { void api.invoke('start', i.id); } },
+    { label: t('ctx_folder'), icon: 'folder', action: () => { void api.invoke('reveal', i.id, ''); } },
+    { label: t('ctx_settings'), icon: 'sliders', action: () => open('settings') },
+  ];
+  if (px) entries.push({ label: t('ctx_proxy'), icon: 'link', action: () => void guard(() => openProxySettings(px))() });
+  entries.push({ label: t('ctx_group'), icon: 'folder', action: () => void guard(() => assignGroup(i))() });
+  const sib = siblings(i), at = sib.indexOf(i), last = sib.length - 1;
+  const move = (label: string, icon: IconName, before: string | null): MenuItem => ({ label, icon, action: () => void guard(() => moveTo(i.id, i.group ?? null, before))() });
+  const row: MenuItem[] = [];
+  if (at > 0) row.push(move(t('ctx_top'), 'top', sib[0]!.id), move(t('ctx_up'), 'up', sib[at - 1]!.id));
+  if (at < last) row.push(move(t('ctx_down'), 'down', sib[at + 2]?.id ?? null), move(t('ctx_bottom'), 'bottom', null));
+  if (row.length) entries.push({ sep: true }, { row });
+  menu(x, y, entries);
 }
 
 let dragId: string | null = null;
-const clearDropMarks = (): void => document.querySelectorAll('.inst.drop-before, .inst.drop-after, .inst.dragging').forEach(e => e.classList.remove('drop-before', 'drop-after', 'dragging'));
+const clearDropMarks = (): void => document.querySelectorAll('.drop-before, .drop-after, .dragging, .drop-into').forEach(e => e.classList.remove('drop-before', 'drop-after', 'dragging', 'drop-into'));
 const instAt = (e: Event): HTMLElement | null => (e.target as HTMLElement).closest<HTMLElement>('.inst');
+const grpAt = (e: Event): HTMLElement | null => (e.target as HTMLElement).closest<HTMLElement>('.grp');
 
 $('#list').addEventListener('dragstart', e => {
   const el = instAt(e);
@@ -128,46 +231,49 @@ $('#list').addEventListener('dragend', () => { dragId = null; clearDropMarks(); 
 $('#list').addEventListener('dragover', e => {
   if (!dragId) return;
   e.preventDefault();
-  const el = instAt(e);
-  document.querySelectorAll('.inst.drop-before, .inst.drop-after').forEach(x => x.classList.remove('drop-before', 'drop-after'));
-  if (!el || el.dataset.id === dragId) return;
-  const r = el.getBoundingClientRect();
-  el.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+  document.querySelectorAll('.drop-before, .drop-after, .drop-into').forEach(x => x.classList.remove('drop-before', 'drop-after', 'drop-into'));
+  const el = instAt(e), gh = grpAt(e);
+  if (el && el.dataset.id !== dragId) {
+    const r = el.getBoundingClientRect();
+    el.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+  } else if (gh) gh.classList.add('drop-into');
 });
 $('#list').addEventListener('drop', e => {
   if (!dragId) return;
   e.preventDefault();
-  const el = instAt(e), id = dragId;
+  const id = dragId, el = instAt(e), gh = grpAt(e);
   dragId = null;
-  const target = el?.dataset.id ? L.findIndex(i => i.id === el.dataset.id) : L.length;
-  const from = L.findIndex(i => i.id === id);
+  const half = el ? el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2 : 0;
   clearDropMarks();
-  if (target < 0 || from < 0 || el?.dataset.id === id) return;
-  const after = el ? e.clientY >= el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2 : false;
-  let to = target + (after ? 1 : 0);
-  if (from < to) to--;
-  void guard(() => moveInstance(id, to))();
+  if (el && el.dataset.id !== id) {
+    const target = L.find(i => i.id === el.dataset.id);
+    if (!target) return;
+    const sib = siblings(target).filter(x => x.id !== id), pos = sib.findIndex(x => x.id === target.id);
+    const before = e.clientY >= half ? (sib[pos + 1]?.id ?? null) : target.id;
+    void guard(() => moveTo(id, target.group ?? null, before))();
+  } else if (gh?.dataset.g) {
+    const g = gh.dataset.g;
+    void guard(() => moveTo(id, g, null))();
+  } else if (!el) {
+    void guard(() => moveTo(id, null, null))();
+  }
 });
 
 $('#list').addEventListener('contextmenu', e => {
-  const el = instAt(e), id = el?.dataset.id;
-  const i = L.find(x => x.id === id);
-  if (!i) return;
-  e.preventDefault();
-  const idx = L.indexOf(i), last = L.length - 1, up = run[i.id];
-  const open = (t: Tab): void => { sel = i.id; view = 'instance'; tab = t; cwd = ''; redraw(); };
-  const items: MenuItem[] = [
-    { label: t('ctx_open'), icon: 'terminal', action: () => open('console') },
-    up ? { label: noEmoji(t('btn_stop')), icon: 'stop', danger: true, action: () => { void api.invoke('stop', i.id); } }
-       : { label: noEmoji(t('btn_start')), icon: 'play', action: () => { void api.invoke('start', i.id); } },
-    { label: t('ctx_folder'), icon: 'folder', action: () => { void api.invoke('reveal', i.id, ''); } },
-    { label: t('ctx_settings'), icon: 'sliders', action: () => open('settings') },
-  ];
-  const move = (label: string, icon: IconName, to: number): MenuItem => ({ label, icon, action: () => void guard(() => moveInstance(i.id, to))() });
-  if (idx > 0) items.push(move(t('ctx_top'), 'top', 0), move(t('ctx_up'), 'up', idx - 1));
-  if (idx < last) items.push(move(t('ctx_down'), 'down', idx + 1), move(t('ctx_bottom'), 'bottom', last));
-  menu(e.clientX, e.clientY, items);
+  const gh = grpAt(e), el = instAt(e);
+  const g = groups.find(x => x.id === gh?.dataset.g), i = L.find(x => x.id === el?.dataset.id);
+  if (g) { e.preventDefault(); groupMenu(e.clientX, e.clientY, g); }
+  else if (i) { e.preventDefault(); instanceMenu(e.clientX, e.clientY, i); }
 });
+
+$('#newGroup').innerHTML = ico('folderPlus');
+$('#newGroup').onclick = () => void guard(async () => {
+  const n = await ask(t('grp_name_prompt'));
+  if (!n?.trim()) return;
+  groups.push({ id: newId(), name: n.trim().slice(0, 40) });
+  await saveGroups();
+  side();
+})();
 
 $('#nw').onclick = newInst;
 $('#navSet').onclick = () => { view = 'settings'; redraw(); };
@@ -200,18 +306,17 @@ function instanceView(): void {
   $('#bRe').onclick = () => { void api.invoke('restart', i.id); };
   $('#bBk').onclick = () => void guard(async () => { toast(t('backup_creating')); toast(t('backup_saved', { file: await api.invoke('backup', i.id) })); })();
   $('#bBk').oncontextmenu = e => { e.preventDefault(); void api.invoke('openbackups', i.id); };
-  if (i.proxy) $('#bLink').onclick = () => void guard(async () => {
-    const servers = L.filter(x => !x.proxy);
-    if (!servers.length) { toast(t('link_no_servers')); return; }
-    const ids = await pickServers(i, servers);
-    if (!ids) return;
-    if (!ids.length) { toast(t('link_none_selected')); return; }
-    toast((await api.invoke('link', i.id, ids)).join('\n'));
-    L = await api.invoke('list');
-  })();
+  if (i.proxy) $('#bLink').onclick = () => void guard(() => openProxySettings(i))();
   else {
-    $('#bDep').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); toast(t('plugin_deployed')); })();
-    $('#bDepRe').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); await api.invoke('restart', i.id); })();
+    const markDeploy = async (): Promise<void> => {
+      if (!i.pluginJar) return;
+      const st = await api.invoke('plugin:status', i.id);
+      const need = st.state === 'different' || st.state === 'not-deployed';
+      document.querySelector('#bDep')?.classList.toggle('pri', need);
+    };
+    void markDeploy().catch(() => undefined);
+    $('#bDep').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); toast(t('plugin_deployed')); await markDeploy(); })();
+    $('#bDepRe').onclick = () => void guard(async () => { await api.invoke('deploy', i.id); await markDeploy(); await api.invoke('restart', i.id); })();
   }
   document.querySelector<HTMLElement>('.tabs')!.onclick = e => {
     const k = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t as Tab | undefined;
@@ -224,7 +329,7 @@ function instanceView(): void {
 function badge(): void {
   const b = document.querySelector<HTMLElement>('#badge');
   if (!b || !sel) return;
-  const up = run[sel];
+  const up = run[sel] === true;
   b.innerHTML = `<span class="dot ${up ? 'up' : ''}"></span>${t(up ? 'status_running' : 'status_stopped')}`;
   b.className = 'pill' + (up ? ' up' : '');
   const start = document.querySelector<HTMLButtonElement>('#bStart'), stop = document.querySelector<HTMLButtonElement>('#bStop');
@@ -239,10 +344,10 @@ function append(text: string): void {
   if (!con) return;
   const near = con.scrollHeight - con.scrollTop - con.clientHeight < 60;
   for (const l of text.split(/(?<=\n)/)) {
-    const s = document.createElement('span');
-    s.textContent = l;
-    s.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub])/.test(l) ? 'm' : '';
-    con.appendChild(s);
+    const span = document.createElement('span');
+    span.textContent = l;
+    span.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub\])/.test(l) ? 'm' : '';
+    con.appendChild(span);
   }
   while (con.childElementCount > 4000) con.firstChild!.remove();
   if (near) con.scrollTop = con.scrollHeight;
@@ -340,7 +445,7 @@ const edit = guard(async (rel: string): Promise<void> => {
   if (!id) return;
   const text = await api.invoke('read', id, rel);
   const kind = kindOf(rel);
-  const d = modal(`<h3>${esc(rel)}</h3><div class="code"><pre class="hl" aria-hidden="true"></pre><textarea spellcheck="false" wrap="soft"></textarea></div>${kind ? '<div class="vbar" id="vbar"></div>' : ''}<div class="row"><button class="pri" id="es">${t('save_ctrl_s')}</button><button id="ec">${t('close')}</button></div>`);
+  const d = modal(`<h3>${esc(rel)}</h3><div class="code"><pre class="hl" aria-hidden="true"></pre><textarea spellcheck="false" wrap="off"></textarea></div>${kind ? '<div class="vbar" id="vbar"></div>' : ''}<div class="row"><button class="pri" id="es">${t('save_ctrl_s')}</button><button id="ec">${t('close')}</button></div>`);
   d.classList.add('ed');
   const ta = d.querySelector('textarea')!;
   ta.value = text;
@@ -421,6 +526,20 @@ const tabErrors = guard(errorsView);
 
 /* ----------------------------------------------------- instance settings tab */
 
+/** Shows how your plugin build compares with the copy in the server's plugins folder. */
+function renderPluginStatus(box: HTMLElement, st: PluginStatus): void {
+  const label = (j: { name: string | null; version: string | null; file: string }): string => `${j.name ?? j.file} ${j.version ?? ''}`.trim();
+  const when = (ms: number): string => new Date(ms).toLocaleString(lang);
+  let text = '', ok = false;
+  if (st.state === 'missing-build') text = t('pl_status_missing', { path: st.path });
+  else if (st.build && st.state === 'not-deployed') text = t('pl_status_new', { plugin: label(st.build), size: fmtSize(st.build.size), time: when(st.build.mtime) });
+  else if (st.build && st.state === 'up-to-date') { text = t('pl_status_same', { plugin: label(st.build), time: when(st.build.mtime) }); ok = true; }
+  else if (st.build && st.deployed) text = t('pl_status_diff', { plugin: label(st.build), time: when(st.build.mtime), old: st.deployed.version ?? '?', oldTime: when(st.deployed.mtime) });
+  box.hidden = !text;
+  box.className = 'vbar' + (ok ? ' ok' : '');
+  box.innerHTML = text ? `${ico(ok ? 'check' : 'alert')}<span class="grow">${esc(text)}</span>` : '';
+}
+
 function tabSettings(i: InstanceInfo): void {
   const f = (k: 'java' | 'xms' | 'xmx' | 'customFlags' | 'debugPort' | 'pluginJar', label: string, extra = ''): string =>
     `<label>${label}<input name="${k}" value="${esc(i[k])}" ${extra}></label>`;
@@ -439,6 +558,7 @@ function tabSettings(i: InstanceInfo): void {
     <label class="full">${t('extra_flags')}<input name="customFlags" value="${esc(i.customFlags)}" placeholder="-Dcom.mojang.eula.agree=true"></label>
     <label class="chk full"><input type="checkbox" name="debug" ${i.debug ? 'checked' : ''}>${t('debug')}</label></div></section>
   ${i.proxy ? '' : `<section class="card"><h4>${t('sec_dev')}</h4><div class="stack">
+    <div class="vbar" id="plStat" hidden></div>
     <label>${t('plugin_jar')}<div class="hrow"><input name="pluginJar" value="${esc(i.pluginJar)}" placeholder="C:\\projects\\MyPlugin\\target\\MyPlugin.jar"><button id="pk">${ico('folder')}${t('browse')}</button></div></label>
     <label class="chk"><input type="checkbox" name="autoDeploy" ${i.autoDeploy ? 'checked' : ''}>${t('auto_deploy')}</label></div></section>`}
   <section class="card"><h4>${t('sec_engine')}</h4><div class="stack">
@@ -568,6 +688,8 @@ function tabSettings(i: InstanceInfo): void {
       await loadJ(true);
     } finally { b.disabled = false; pg.hidden = true; }
   })();
+  const plStat = document.querySelector<HTMLElement>('#plStat');
+  if (plStat) void api.invoke('plugin:status', i.id).then(st => renderPluginStatus(plStat, st)).catch(() => undefined);
   const pk = document.querySelector<HTMLElement>('#pk');
   if (pk) pk.onclick = () => void guard(async () => { const p = await api.invoke('pickjar'); if (p) field('pluginJar').value = p; })();
   $('#sv').onclick = () => void guard(async () => {
@@ -657,10 +779,11 @@ async function aboutPage(): Promise<void> {
     : `<span class="mut">${t('about_contrib_none')}</span>`;
 }
 
-function pickServers(px: InstanceInfo, servers: InstanceInfo[]): Promise<string[] | null> {
+function pickServers(px: InstanceInfo, servers: InstanceInfo[], groupName?: string): Promise<string[] | null> {
   return new Promise(res => {
-    const chosen = new Set(px.linked ?? servers.map(s => s.id));
-    const d = modal(`<form method="dialog"><h3>${esc(t('link_title', { name: px.name }))}</h3><p class="mut" style="margin-top:0">${esc(t('link_hint'))}</p>
+    const chosen = new Set((px.linked ?? servers.map(s => s.id)).filter(id => servers.some(s => s.id === id)));
+    const hint = groupName ? t('link_hint_group', { group: groupName }) : t('link_hint');
+    const d = modal(`<form method="dialog"><h3>${esc(t('proxy_settings_title', { name: px.name }))}</h3><p class="mut" style="margin-top:0">${esc(hint)}</p>
       <div class="stack">${servers.map(s => `<label class="chk"><input type="checkbox" value="${esc(s.id)}" ${chosen.has(s.id) ? 'checked' : ''}><span>${esc(s.name)} <small class="mut">${esc(s.type)} ${esc(s.version)} · ${t('port')} ${s.port}</small></span></label>`).join('')}</div>
       <div class="row"><button value="ok" class="pri">${t('link_apply')}</button><button value="no">${t('cancel')}</button></div></form>`);
     d.addEventListener('close', () => res(d.returnValue === 'ok' ? [...d.querySelectorAll<HTMLInputElement>('input[type=checkbox]:checked')].map(x => x.value) : null));
@@ -685,7 +808,7 @@ function inline(text: string): string {
   return esc(text)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/\[([^\]]+)]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
 }
 
 function sectionsHtml(r: ChangelogRelease): string {
@@ -827,4 +950,4 @@ addEventListener('drop', e => {
   })();
 });
 
-void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);
+void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; groups = x.groups ?? []; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);

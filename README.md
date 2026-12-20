@@ -16,6 +16,7 @@ instances (Paper, Purpur, Folia) and proxies (Velocity, BungeeCord) side by side
   `plugin.yml` name, jar name or package) and saved to `~/MCDevHub/error-logs/<instance>/`.
 - Update the engine to the newest build, or switch to another Minecraft version, with backup and rollback.
 - Backups list with one-click restore.
+- Instance groups (collapsible, drag and drop) and a proxy settings dialog that offers the servers of the proxy's group.
 - Changelog inside the app and a "What's new" dialog after updates.
 - Plugin deploy (copy or auto-copy your build, restart), backups, Aikar's flags, remote debug port.
 - Automatic Java detection or download of Zulu JDK.

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Start or stop a whole group at once from the group's right-click menu or the buttons that appear when you hover over the group. Servers start first and the proxy last; stopping goes the other way round.
+- The plugin development card shows how your plugin build compares with the copy in `plugins/` (version, time, size). **Deploy plugin** is highlighted when they differ.
+
+### Changed
+
+- Linking a proxy now configures `config/paper-global.yml` of each server (Paper, Purpur, Folia 1.19+): Velocity uses modern forwarding with the proxy's `forwarding.secret` (created if missing), BungeeCord enables `proxies.bungee-cord`. Comments in the file are kept. Link existing proxies again to switch them to modern forwarding.
+- Update errors are explained in plain words: no internet connection, no published release, GitHub rate limit.
+
+### Fixed
+
+- Starting several servers at once no longer downloads the same Java twice.
+
+## [2.4.0] - 2026-12-16
+
+### Added
+
 - Update the server engine to the newest build of the same Minecraft version (Paper, Purpur, Folia, Velocity, BungeeCord) from the instance **Settings** tab. The new file is verified against the provider's checksum, an instance backup can be made first, and the previous build can be restored.
 - Changelog page in the sidebar and a "What's new" dialog the first time you start a new version.
 - The current build number is shown next to the server version.

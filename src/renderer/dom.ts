@@ -26,6 +26,7 @@ const ICONS = {
   x: '<path d="M6 6l12 12M18 6L6 18"/>', check: '<path d="M5 12l5 5L20 7"/>', blank: '',
   chevd: '<path d="M6 9l6 6 6-6"/>', chev: '<path d="M9 6l6 6-6 6"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
+  folderPlus: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/>',
   alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/>',
   up: '<path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>', down: '<path d="M12 5v14"/><path d="M6 13l6 6 6-6"/>',
   top: '<path d="M5 4h14"/><path d="M12 20V9"/><path d="M6 14l6-6 6 6"/>', bottom: '<path d="M5 20h14"/><path d="M12 4v11"/><path d="M6 10l6 6 6-6"/>',
@@ -81,21 +82,36 @@ export interface MenuItem {
   icon?: IconName;
   current?: boolean;
 }
+/** A menu entry: a normal item, a row of icon-only buttons, or a separator. */
+export type MenuEntry = MenuItem | { row: MenuItem[] } | { sep: true };
 
-/** Context menu at the given screen position. */
-export function menu(x: number, y: number, items: MenuItem[]): void {
+/** Compact context menu at the given screen position (kept inside the window). */
+export function menu(x: number, y: number, entries: MenuEntry[]): void {
   document.querySelector('.menu')?.remove();
   const m = document.createElement('div');
   m.className = 'menu';
-  m.style.left = Math.max(8, Math.min(x, innerWidth - 230)) + 'px';
-  m.style.top = Math.max(8, Math.min(y, innerHeight - items.length * 38 - 20)) + 'px';
-  for (const it of items) {
+  m.style.visibility = 'hidden';
+  const button = (it: MenuItem, iconOnly: boolean): HTMLButtonElement => {
     const b = document.createElement('button');
     if (it.current) b.classList.add('cur');
     if (it.danger) b.classList.add('danger');
-    b.innerHTML = ico(it.icon ?? 'file') + `<span>${esc(it.label)}</span>`;
+    b.innerHTML = ico(it.icon ?? 'file') + (iconOnly ? '' : `<span>${esc(it.label)}</span>`);
+    if (iconOnly) { b.title = it.label; b.setAttribute('aria-label', it.label); }
     b.onclick = () => { m.remove(); it.action(); };
-    m.appendChild(b);
+    return b;
+  };
+  for (const e of entries) {
+    if ('sep' in e) m.appendChild(document.createElement('hr'));
+    else if ('row' in e) {
+      const r = document.createElement('div');
+      r.className = 'mrow';
+      e.row.forEach(it => r.appendChild(button(it, true)));
+      m.appendChild(r);
+    } else m.appendChild(button(e, false));
   }
   document.body.appendChild(m);
+  const box = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x, innerWidth - box.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - box.height - 8)) + 'px';
+  m.style.visibility = '';
 }

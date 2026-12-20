@@ -35,7 +35,7 @@ describe('release scripts', () => {
     const d = project(base, '1.1.0');
     run(d, 'stamp-changelog.mjs');
     const text = fs.readFileSync(path.join(d, 'CHANGELOG.md'), 'utf8');
-    expect(text).toMatch(/## \[Unreleased]\n\n## \[1\.1\.0] - \d{4}-\d{2}-\d{2}\n\n### Added\n\n- New thing/);
+    expect(text).toMatch(/## \[Unreleased\]\n\n## \[1\.1\.0\] - \d{4}-\d{2}-\d{2}\n\n### Added\n\n- New thing/);
     expect(text).toContain('## [1.0.0] - 2026-01-01');
   });
 

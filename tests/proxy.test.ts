@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { linkBungee, linkVelocity } from '../src/main/proxy';
+import YAML from 'yaml';
+import { configurePaperProxy, linkBungee, linkVelocity } from '../src/main/proxy';
 
 const VELOCITY = `config-version = "2.7"
 bind = "0.0.0.0:25577"
@@ -60,8 +61,8 @@ describe('velocity.toml linking', () => {
     expect(out).toContain('try = ["Paper-1.21.4"]');
   });
 
-  it('sets legacy forwarding and offline mode, clears forced hosts and keeps the rest', () => {
-    expect(out).toContain('player-info-forwarding-mode = "legacy"');
+  it('sets modern forwarding and offline mode, clears forced hosts and keeps the rest', () => {
+    expect(out).toContain('player-info-forwarding-mode = "modern"');
     expect(out).toContain('online-mode = false');
     expect(out).not.toContain('lobby.example.com');
     expect(out).toContain('[advanced]\ncompression-threshold = 256');
@@ -88,5 +89,50 @@ describe('BungeeCord config.yml linking', () => {
     expect(out).toContain('online_mode: false');
     expect(out).toContain('listeners:\n- query_port: 25577');
     expect(out).toContain('groups:\n  md_5:\n  - admin');
+  });
+});
+
+const PAPER_GLOBAL = `_version: 29
+proxies:
+  bungee-cord:
+    # Whether to enable BungeeCord support. This enables receiving forwarded player data and source IPs, and binding
+    # to unix domain sockets.
+    enabled: false
+    # Instructs the server how to handle player UUIDs and data when behind BungeeCord. Always set to match your
+    # proxy's \`online-mode\` setting.
+    online-mode: true
+  # Whether the server should process PROXY Protocol messages.
+  proxy-protocol: false
+  velocity:
+    # Whether the server should accept Velocity Modern Forwarding.
+    enabled: true
+    online-mode: true
+    # The secret string that is shared by your Velocity proxy and this server.
+    secret: ''
+timings:
+  enabled: true
+`;
+
+describe('config/paper-global.yml', () => {
+  it('enables Velocity modern forwarding with the shared secret and keeps comments and other settings', () => {
+    const out = configurePaperProxy(PAPER_GLOBAL, { mode: 'velocity', onlineMode: false, secret: '123456' });
+    const y = YAML.parse(out) as { proxies: { velocity: Record<string, unknown>; 'bungee-cord': Record<string, unknown>; 'proxy-protocol': boolean }; timings: { enabled: boolean } };
+    expect(y.proxies.velocity).toEqual({ enabled: true, 'online-mode': false, secret: '123456' });
+    expect(y.proxies['bungee-cord'].enabled).toBe(false);
+    expect(y.proxies['proxy-protocol']).toBe(false);
+    expect(y.timings.enabled).toBe(true);
+    expect(out).toContain('# The secret string that is shared by your Velocity proxy and this server.');
+    expect(out).toContain("secret: '123456'");
+  });
+
+  it('enables BungeeCord support and switches Velocity off', () => {
+    const y = YAML.parse(configurePaperProxy(PAPER_GLOBAL, { mode: 'bungee', onlineMode: false })) as { proxies: { velocity: { enabled: boolean }; 'bungee-cord': Record<string, unknown> } };
+    expect(y.proxies['bungee-cord']).toEqual({ enabled: true, 'online-mode': false });
+    expect(y.proxies.velocity.enabled).toBe(false);
+  });
+
+  it('creates the proxies section when the file has none', () => {
+    const y = YAML.parse(configurePaperProxy('_version: 29\n', { mode: 'velocity', onlineMode: false, secret: 'abc' })) as { proxies: { velocity: { secret: string } } };
+    expect(y.proxies.velocity.secret).toBe('abc');
   });
 });
