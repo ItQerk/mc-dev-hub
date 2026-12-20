@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-20
+
 ### Added
 
 - Start or stop a whole group at once from the group's right-click menu or the buttons that appear when you hover over the group. Servers start first and the proxy last; stopping goes the other way round.
