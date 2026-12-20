@@ -15,8 +15,8 @@ const q = (s: string): string => JSON.stringify(s);
 export function linkVelocity(text: string, servers: LinkTarget[]): string {
   const list = servers.map(s => `${q(s.name)} = ${q(`127.0.0.1:${s.port}`)}`).join('\n');
   return text
-    .replace(/\[servers\][\s\S]*?(?=\n\[)/, () => `[servers]\n${list}\n\ntry = [${q(servers[0]!.name)}]\n`)
-    .replace(/\[forced-hosts\][\s\S]*?(?=\n\[)/, () => '[forced-hosts]\n')
+    .replace(/\[servers][\s\S]*?(?=\n\[)/, () => `[servers]\n${list}\n\ntry = [${q(servers[0]!.name)}]\n`)
+    .replace(/\[forced-hosts][\s\S]*?(?=\n\[)/, () => '[forced-hosts]\n')
     .replace(/^player-info-forwarding-mode\s*=.*$/m, () => 'player-info-forwarding-mode = "modern"')
     .replace(/^online-mode\s*=.*$/m, () => 'online-mode = false');
 }

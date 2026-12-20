@@ -54,8 +54,8 @@ const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException)
 const dir = (i: Instance): string => path.join(INST, i.name);
 /**
  * Sends an event to the app window.
- * @param c Channel name
- * @param a Arguments
+ * @param channel
+ * @param args
  */
 const send = <K extends keyof EventMap>(channel: K, ...args: EventMap[K]): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
@@ -121,7 +121,7 @@ let STR: Record<string, string> | null = null;
  * @param k
  * @param [v]
  */
-const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)\}/g, (_, n: string) => String(v[n] ?? '')); };
+const tr = (k: string, v: Record<string, string | number> = {}): string => { STR ||= loadLang(curLang()); return String(STR[k] ?? k).replace(/\{(\w+)}/g, (_, n: string) => String(v[n] ?? '')); };
 function handle<K extends keyof InvokeMap>(
   channel: K,
   fn: (...args: InvokeMap[K][0]) => InvokeMap[K][1] | Promise<InvokeMap[K][1]>,
@@ -230,6 +230,9 @@ async function jarSource(type: Engine, ver: string): Promise<Source> {
 /**
  * Downloads a file from a trusted host, verifies it against the expected checksum and
  * deletes it when it does not match. Always returns the SHA-256 of the file.
+ * @param url
+ * @param dest
+ * @param expected
  * @param label Human readable name used in messages
  */
 async function download(url: string, dest: string, expected: Expected | null, label: string): Promise<DownloadResult> {
@@ -477,6 +480,7 @@ function pick(list: JavaInfo[], need: number): JavaInfo | null {
 /**
  * Downloads and extracts Zulu JDK.
  * @param major
+ * @param logId
  * @returns Path to the java executable
  */
 async function installZuluNow(major: number, logId?: string): Promise<string> {

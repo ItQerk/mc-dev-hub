@@ -8,4 +8,4 @@ export function setStrings(s: Record<string, string>, code: string): void {
 
 /** Translates a key, substituting {name} variables. */
 export const t = (k: string, v: Record<string, string | number> = {}): string =>
-  String(strings[k] ?? k).replace(/\{(\w+)\}/g, (_, n: string) => String(v[n] ?? ''));
+  String(strings[k] ?? k).replace(/\{(\w+)}/g, (_, n: string) => String(v[n] ?? ''));

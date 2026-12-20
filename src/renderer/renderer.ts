@@ -346,7 +346,7 @@ function append(text: string): void {
   for (const l of text.split(/(?<=\n)/)) {
     const span = document.createElement('span');
     span.textContent = l;
-    span.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub\])/.test(l) ? 'm' : '';
+    span.className = /ERROR|Exception|SEVERE|\tat /.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /^(>|\[MCDevHub])/.test(l) ? 'm' : '';
     con.appendChild(span);
   }
   while (con.childElementCount > 4000) con.firstChild!.remove();

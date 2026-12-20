@@ -57,14 +57,14 @@ export function minecraftSegments(text: string, base?: string): ColoredSegment[]
 export function colorizeLine(line: string): ColoredSegment[] {
   const nl = line.endsWith('\n') ? '\n' : '';
   const text = nl ? line.slice(0, -1) : line;
-  if (/^(>|\[MCDevHub\])/.test(text)) return [{ text: line, cls: 'm' }];
+  if (/^(>|\[MCDevHub])/.test(text)) return [{ text: line, cls: 'm' }];
   if (STACK.test(text)) return [{ text: line, cls: 'e' }];
 
-  const m = /^((?:\[[^\]]*\]|[ \t]+|:)+)(.*)$/.exec(text);
+  const m = /^((?:\[[^\]]*]|[ \t]+|:)+)(.*)$/.exec(text);
   if (!m || !m[1]!.includes('[')) return minecraftSegments(line);
   const segs: ColoredSegment[] = [];
   let level = '';
-  for (const tok of m[1]!.matchAll(/\[[^\]]*\]|\s+|:/g)) {
+  for (const tok of m[1]!.matchAll(/\[[^\]]*]|\s+|:/g)) {
     const g = tok[0];
     if (!g.startsWith('[')) { segs.push({ text: g, color: g === ':' ? DIM : undefined }); continue; }
     const found = LEVEL.exec(g);
@@ -77,7 +77,7 @@ export function colorizeLine(line: string): ColoredSegment[] {
   }
   let rest = m[2]!;
   const base = level === 'ERROR' || level === 'SEVERE' || level === 'FATAL' ? LEVEL_COLOR.ERROR : level.startsWith('WARN') ? LEVEL_COLOR.WARN : undefined;
-  for (let tag = /^\[([^\]]+)\](\s?)/.exec(rest); tag; tag = /^\[([^\]]+)\](\s?)/.exec(rest)) {
+  for (let tag = /^\[([^\]]+)](\s?)/.exec(rest); tag; tag = /^\[([^\]]+)](\s?)/.exec(rest)) {
     segs.push({ text: tag[0].trimEnd(), color: tagColor(tag[1]!) });
     if (tag[2]) segs.push({ text: tag[2] });
     rest = rest.slice(tag[0].length);
@@ -92,7 +92,7 @@ export function colorizeLine(line: string): ColoredSegment[] {
 function levelClass(line: string): ColoredSegment['cls'] | undefined {
   if (/ERROR|Exception|SEVERE|\tat /.test(line)) return 'e';
   if (/WARN/.test(line)) return 'w';
-  if (/^(>|\[MCDevHub\])/.test(line)) return 'm';
+  if (/^(>|\[MCDevHub])/.test(line)) return 'm';
   return undefined;
 }
 
