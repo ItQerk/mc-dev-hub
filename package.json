@@ -30,7 +30,7 @@
   "devDependencies": {
     "@types/archiver": "^7.0.0",
     "@types/node": "^22.0.0",
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.28.0",
     "playwright-core": "^1.66.0",
