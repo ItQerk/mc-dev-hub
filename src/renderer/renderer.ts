@@ -1,4 +1,4 @@
-import type { AppSettings, Engine, ErrorEntry, FileEntry, InstanceGroup, InstanceInfo, LangEntry, PluginStatus, UpdateState } from '../shared/types';
+import type { AppSettings, Engine, ErrorEntry, FileEntry, InstallResult, InstalledPlugin, InstanceGroup, InstanceInfo, LangEntry, ModrinthHit, PluginStatus, PluginVersionRef, UpdateState } from '../shared/types';
 import { parseChangelog, type ChangelogRelease } from '../shared/changelog';
 import { AUTHOR, ENGINE_LABEL, REPO_URL } from '../shared/constants';
 import { BUILD_TOOLS, BUNDLED, DOWNLOADED, type Credit } from '../shared/credits';
@@ -9,7 +9,7 @@ import { highlight, syntaxOf } from './highlight';
 import { kindOf, validate, type Problem } from './validate';
 
 type View = 'instance' | 'settings' | 'about' | 'changelog';
-type Tab = 'console' | 'files' | 'errors' | 'settings';
+type Tab = 'console' | 'files' | 'plugins' | 'errors' | 'settings';
 
 let L: InstanceInfo[] = [];
 let sel: string | null = null;
@@ -18,6 +18,7 @@ let tab: Tab = 'console';
 let cwd = '';
 let langs: LangEntry[] = [];
 let logos = true;
+let iconsOn = true;
 let groups: InstanceGroup[] = [];
 const run: Record<string, boolean> = {};
 const errOnly: Record<string, boolean> = {};
@@ -82,7 +83,10 @@ function avatar(type: Engine): string {
 
 document.addEventListener('error', e => {
   const img = e.target;
-  if (img instanceof HTMLImageElement && img.classList.contains('elogo')) {
+  if (img instanceof HTMLImageElement && img.classList.contains('pimg')) {
+    const box = img.parentElement!;
+    box.textContent = box.dataset.letter ?? '?';
+  } else if (img instanceof HTMLImageElement && img.classList.contains('elogo')) {
     const box = img.parentElement!;
     box.classList.remove('logo');
     box.textContent = box.dataset.letter ?? '?';
@@ -292,7 +296,7 @@ function main(): void {
 function instanceView(): void {
   const i = cur(), m = $('#main');
   if (!i) { m.innerHTML = `<div class="empty">${ico('cube', 'xl')}<div>${t('empty_main')}</div></div>`; return; }
-  const tabs: [Tab, string, IconName][] = [['console', 'tab_console', 'terminal'], ['files', 'tab_files', 'folder'], ['errors', 'tab_errors', 'alert'], ['settings', 'tab_settings', 'sliders']];
+  const tabs: [Tab, string, IconName][] = [['console', 'tab_console', 'terminal'], ['files', 'tab_files', 'folder'], ['plugins', 'tab_plugins', 'puzzle'], ['errors', 'tab_errors', 'alert'], ['settings', 'tab_settings', 'sliders']];
   m.innerHTML = `<header><div><h2>${esc(i.name)}<span id="badge" class="pill"></span></h2>
   <div class="meta"><span class="chip">${i.type}${i.proxy ? ' · ' + t('proxy') : ''}</span><span class="chip">${esc(i.version)}</span>${i.build ? `<span class="chip">${esc(t('engine_build', { build: i.build }))}</span>` : ''}<span class="chip">${t('port')} ${i.port}</span></div></div>
   <div class="tb"><button id="bStart" class="pri">${ico('play')}${noEmoji(t('btn_start'))}</button><button id="bStop">${ico('stop')}${noEmoji(t('btn_stop'))}</button><button id="bRe">${ico('restart')}${noEmoji(t('btn_restart'))}</button><span class="sep"></span>
@@ -322,7 +326,7 @@ function instanceView(): void {
     const k = (e.target as HTMLElement).closest<HTMLElement>('[data-t]')?.dataset.t as Tab | undefined;
     if (k) { tab = k; instanceView(); }
   };
-  const views: Record<Tab, (x: InstanceInfo) => unknown> = { console: tabConsole, files: tabFiles, errors: tabErrors, settings: tabSettings };
+  const views: Record<Tab, (x: InstanceInfo) => unknown> = { console: tabConsole, files: tabFiles, plugins: tabPlugins, errors: tabErrors, settings: tabSettings };
   void views[tab](i);
 }
 
@@ -524,6 +528,102 @@ async function errorsView(i: InstanceInfo): Promise<void> {
 }
 const tabErrors = guard(errorsView);
 
+/* ---------------------------------------------------- plugins from Modrinth */
+
+/** A plugin icon straight from Modrinth's CDN (never saved), or the first letter when icons are off or fail to load. */
+function pic(url: string | null, name: string, size: 'lg' | 'sm' = 'lg'): string {
+  const letter = esc((name[0] ?? '?').toUpperCase());
+  return `<div class="pic ${size}" data-letter="${letter}">${iconsOn && url ? `<img class="pimg" src="${esc(url)}" alt="" loading="lazy">` : letter}</div>`;
+}
+
+const howText = (r: InstallResult): string =>
+  r.how === 'copied' ? t('pl_how_copied', { from: r.from ?? '?' }) : r.how === 'present' ? t('pl_how_present') : t('pl_how_downloaded');
+
+function confirmPlan(plan: PluginVersionRef[]): Promise<boolean> {
+  return new Promise(res => {
+    const d = modal(`<form method="dialog"><h3>${esc(t('pl_plan_title', { name: plan[0]!.title }))}</h3><p class="mut" style="margin-top:0">${esc(t('pl_plan_text'))}</p>
+      <ul class="clist">${plan.map(p => `<li>${pic(p.iconUrl, p.title, 'sm')}<span class="mono" style="flex:1">${esc(p.title)} ${esc(p.versionNumber)}<small>${esc(p.filename)} · ${fmtSize(p.size)}${p.required ? ' · ' + esc(t('pl_required')) : ''}</small></span></li>`).join('')}</ul>
+      <div class="row"><button value="ok" class="pri">${t('pl_install')}</button><button value="no">${t('cancel')}</button></div></form>`);
+    d.addEventListener('close', () => res(d.returnValue === 'ok'));
+  });
+}
+
+async function pluginsView(i: InstanceInfo): Promise<void> {
+  $('#body').innerHTML = `<div class="cards">
+  <section class="card"><h4>${t('pl_installed')}</h4><div class="stack">
+    <div class="hrow"><button id="plCheck">${ico('restart')}${t('pl_check')}</button><button id="plFolder">${ico('folder')}${t('pl_open_folder')}</button></div>
+    <div id="plList"><span class="mut">${t('ni_loading')}</span></div></div></section>
+  <section class="card"><h4>${t('pl_search_title')}</h4><div class="stack">
+    <div class="hrow"><input id="plQ" placeholder="${esc(t('pl_search_ph'))}" autocomplete="off"><button id="plGo" class="pri">${ico('search')}${t('pl_search')}</button></div>
+    <p class="mut" style="margin:0">${esc(t('pl_source_note'))}</p>
+    <progress class="pg" id="plPg" value="0" max="1" hidden></progress>
+    <div id="plHits"></div></div></section></div>`;
+  const list = $('#plList'), hitsBox = $('#plHits'), pg = $<HTMLProgressElement>('#plPg');
+  const hits: ModrinthHit[] = [];
+  let total = 0, query = '';
+
+  const renderInstalled = (items: InstalledPlugin[]): void => {
+    list.innerHTML = items.length
+      ? `<ul class="clist">${items.map(p => `<li data-f="${esc(p.file)}">${pic(p.match?.iconUrl ?? null, p.name ?? p.file, 'sm')}<span class="mono" style="flex:1">${esc(p.name ?? p.file)} ${esc(p.version ?? '')}<small>${esc(p.file)} · ${fmtSize(p.size)} · ${esc(p.match ? t('pl_from', { title: p.match.title, version: p.match.versionNumber }) : t('pl_not_modrinth'))}</small></span><span class="hrow">${p.update ? `<button class="pri plUpd">${ico('upload')}${esc(t('pl_update_to', { version: p.update.versionNumber }))}</button>` : ''}${p.canRollback ? `<button class="plRb">${ico('archive')}${t('pl_restore')}</button>` : ''}</span></li>`).join('')}</ul>`
+      : `<span class="mut">${t('pl_none')}</span>`;
+  };
+  const load = async (check: boolean): Promise<InstalledPlugin[]> => { const items = await api.invoke('modrinth:installed', i.id, check); renderInstalled(items); return items; };
+
+  const renderHits = (): void => {
+    hitsBox.innerHTML = hits.length
+      ? `<ul class="clist">${hits.map(h => `<li class="hit" data-p="${esc(h.projectId)}">${pic(h.iconUrl, h.title)}<span class="info"><a class="ext title" data-url="${esc(h.url)}">${esc(h.title)}</a> <small class="mut">${esc(t('pl_by', { author: h.author }))}</small><div class="mut desc">${esc(h.description)}</div><div class="meta"><span>${esc(t('pl_downloads', { n: h.downloads.toLocaleString(lang) }))}</span>${h.follows ? `<span>${esc(t('pl_follows', { n: h.follows.toLocaleString(lang) }))}</span>` : ''}${h.updated ? `<span>${esc(t('pl_updated_on', { date: new Date(h.updated).toLocaleDateString(lang) }))}</span>` : ''}${h.license ? `<span>${esc(h.license)}</span>` : ''}</div>${h.categories.length ? `<div class="tags">${h.categories.map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>` : ''}</span><span class="hrow"><button class="pri plInstall">${ico('upload')}${t('pl_install')}</button></span></li>`).join('')}</ul>${hits.length < total ? `<button id="plMore">${t('pl_more')}</button>` : ''}`
+      : `<span class="mut">${t(query || total ? 'pl_no_results' : 'pl_search_hint')}</span>`;
+  };
+  const search = async (more: boolean): Promise<void> => {
+    if (!more) { query = $<HTMLInputElement>('#plQ').value; hits.length = 0; }
+    const r = await api.invoke('modrinth:search', i.id, query, hits.length);
+    total = r.total; hits.push(...r.hits);
+    renderHits();
+  };
+
+  $('#plCheck').onclick = () => void guard(async () => {
+    const items = await load(true);
+    if (!items.some(p => p.update)) toast(t('pl_uptodate'));
+  })();
+  $('#plFolder').onclick = () => { void api.invoke('reveal', i.id, 'plugins'); };
+  $('#plGo').onclick = () => void guard(() => search(false))();
+  $<HTMLInputElement>('#plQ').onkeydown = e => { if (e.key === 'Enter') void guard(() => search(false))(); };
+
+  hitsBox.onclick = e => void guard(async () => {
+    const el = e.target as HTMLElement;
+    if (el.closest('#plMore')) { await search(true); return; }
+    const projectId = el.closest('.plInstall') ? el.closest<HTMLElement>('li')?.dataset.p : undefined;
+    if (!projectId) return;
+    const plan = await api.invoke('modrinth:plan', i.id, projectId);
+    if (!(await confirmPlan(plan))) return;
+    pg.hidden = false; pg.value = 0;
+    try {
+      const done = await api.invoke('modrinth:install', i.id, plan.map(p => p.versionId));
+      toast(done.map(r => `${r.file}: ${howText(r)}`).join('\n') + (run[i.id] ? '\n' + t('drop_restart') : ''));
+      await load(false);
+    } finally { pg.hidden = true; }
+  })();
+
+  list.onclick = e => void guard(async () => {
+    const el = e.target as HTMLElement, file = el.closest<HTMLElement>('li')?.dataset.f;
+    if (!file) return;
+    if (el.closest('.plUpd')) {
+      toast(t('pl_updating'));
+      pg.hidden = false; pg.value = 0;
+      try { await api.invoke('modrinth:update', i.id, file); toast(t('pl_updated', { file })); } finally { pg.hidden = true; }
+      await load(true);
+    } else if (el.closest('.plRb')) {
+      await api.invoke('modrinth:rollback', i.id, file);
+      toast(t('pl_restored', { file }));
+      await load(false);
+    }
+  })();
+
+  renderHits();
+  void load(false).catch(() => renderInstalled([]));
+}
+const tabPlugins = guard(pluginsView);
+
 /* ----------------------------------------------------- instance settings tab */
 
 /** Shows how your plugin build compares with the copy in the server's plugins folder. */
@@ -720,6 +820,7 @@ async function settingsPage(): Promise<void> {
     ${row(t('set_language'), t('set_language_hint'), `<div class="lang-ctl"><button id="langBtn"><span>${esc(current)}</span>${ico('chevd')}</button><button id="la" class="ghost icon" title="${esc(t('lang_add'))}">${ico('plus')}</button><button id="lr" class="ghost icon" title="${esc(t('lang_reload'))}">${ico('restart')}</button><button id="lf" class="ghost icon" title="${esc(t('lang_folder'))}">${ico('folder')}</button></div>`)}
     ${row(t('set_auto_update'), t('set_auto_update_hint'), `<input type="checkbox" id="sAuto" ${s.autoUpdate ? 'checked' : ''}>`)}
     ${row(t('set_logos'), t('set_logos_hint'), `<input type="checkbox" id="sLogos" ${s.engineLogos ? 'checked' : ''}>`)}
+    ${row(t('set_plugin_icons'), t('set_plugin_icons_hint'), `<input type="checkbox" id="sIcons" ${s.pluginIcons !== false ? 'checked' : ''}>`)}
   </section>
   <section class="card"><h4>${t('set_security')}</h4>
     ${row(t('set_strict'), t('set_strict_hint'), `<input type="checkbox" id="sStrict" ${s.strictChecksums ? 'checked' : ''}>`)}
@@ -745,6 +846,7 @@ async function settingsPage(): Promise<void> {
     toast(t('lang_added', { file: f }));
   })();
   $<HTMLInputElement>('#sAuto').onchange = e => { void api.invoke('settings:set', { autoUpdate: (e.target as HTMLInputElement).checked }); };
+  $<HTMLInputElement>('#sIcons').onchange = e => { iconsOn = (e.target as HTMLInputElement).checked; void api.invoke('settings:set', { pluginIcons: iconsOn }); };
   $<HTMLInputElement>('#sLogos').onchange = e => { logos = (e.target as HTMLInputElement).checked; void api.invoke('settings:set', { engineLogos: logos }); side(); };
   $<HTMLInputElement>('#sStrict').onchange = e => { void api.invoke('settings:set', { strictChecksums: (e.target as HTMLInputElement).checked }); };
   $('#sData').onclick = () => { void api.invoke('data:open'); };
@@ -950,4 +1052,4 @@ addEventListener('drop', e => {
   })();
 });
 
-void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; groups = x.groups ?? []; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);
+void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; iconsOn = x.pluginIcons !== false; groups = x.groups ?? []; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);

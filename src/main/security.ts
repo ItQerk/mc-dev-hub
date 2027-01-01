@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DOWNLOAD_HOSTS, EXTERNAL_HOSTS } from '../shared/constants';
 
-export type HashAlgo = 'sha256' | 'sha1' | 'md5';
+export type HashAlgo = 'sha256' | 'sha512' | 'sha1' | 'md5';
 
 export interface Expected {
   algo: HashAlgo;

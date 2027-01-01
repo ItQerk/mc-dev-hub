@@ -7,11 +7,13 @@ import os from 'node:os';
 import archiver from 'archiver';
 import { randomBytes } from 'node:crypto';
 import type { AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
-import type { AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
-import { ENGINE_LABEL, REPO_NAME, REPO_OWNER } from '../shared/constants';
+import type { InstallResult, InstalledPlugin, PluginVersionRef, AppSettings, ContributorsResult, Engine, EngineCheck, EventMap, FileEntry, Instance, InvokeMap, JavaInfo, LangEntry, UpdateState } from '../shared/types';
+import { ENGINE_LABEL, REPO_NAME, REPO_OWNER, REPO_URL } from '../shared/constants';
 import { listBackups, restoreBackup } from './backups';
 import { ErrorTracker } from './errors';
-import { pluginStatus } from './pluginjar';
+import { Modrinth, ModrinthError, primaryFile, safeIconUrl, type MrVersion } from './modrinth';
+import { backupJar, cachedSha512, hasRollback, markReplaced, placeJar, restoreBackupEntry, rollbackJar, safeJarName } from './pluginstore';
+import { describeJar, pluginStatus } from './pluginjar';
 import { classifyUpdateError } from './updateErrors';
 import { cleanGroups, dropUnknownGroups, moveInstance, startOrder, stopOrder } from './groups';
 import { acquireDataLock, releaseDataLock } from './lock';
@@ -86,7 +88,7 @@ const patch = async (f: string, re: RegExp, to: string): Promise<void> => fsp.wr
 const LANG_USER = path.join(ROOT, 'lang'); fs.mkdirSync(LANG_USER, { recursive: true });
 const SET = path.join(ROOT, 'settings.json');
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return null; } };
-const settings: AppSettings = { autoUpdate: true, strictChecksums: false, engineLogos: true, groups: [], ...(readJson<Partial<AppSettings>>(SET) ?? {}) };
+const settings: AppSettings = { autoUpdate: true, strictChecksums: false, engineLogos: true, pluginIcons: true, groups: [], ...(readJson<Partial<AppSettings>>(SET) ?? {}) };
 const saveSettings = () => fs.writeFileSync(SET, JSON.stringify(settings, null, 2));
 const langDirs = [path.join(__dirname, 'lang'), LANG_USER];
 /**
@@ -146,6 +148,7 @@ handle('settings:set', (patch) => {
   if (typeof patch.autoUpdate === 'boolean') settings.autoUpdate = patch.autoUpdate;
   if (typeof patch.strictChecksums === 'boolean') settings.strictChecksums = patch.strictChecksums;
   if (typeof patch.engineLogos === 'boolean') settings.engineLogos = patch.engineLogos;
+  if (typeof patch.pluginIcons === 'boolean') settings.pluginIcons = patch.pluginIcons;
   if (typeof patch.lastSeenVersion === 'string') settings.lastSeenVersion = patch.lastSeenVersion;
   saveSettings();
   return settings;
@@ -309,6 +312,145 @@ handle('groups:set', (groups) => {
   settings.groups = cleanGroups(groups);
   saveSettings();
   if (dropUnknownGroups(instances, settings.groups)) save();
+});
+
+/* ---- plugins from Modrinth ---- */
+
+const PLUGIN_CACHE = path.join(ROOT, 'plugin-cache');
+const MR_BASE = 'https://api.modrinth.com/v2';
+
+/** Calls the Modrinth API with an identifying User-Agent, as their rules ask. */
+async function mrRequest<T>(p: string, body?: unknown): Promise<T> {
+  const r = await fetch(MR_BASE + p, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'User-Agent': `${REPO_OWNER}/${REPO_NAME}/${app.getVersion()} (${REPO_URL})`, Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 429) throw new Error(tr('m_mr_rate'));
+  if (!r.ok) throw new Error(tr('m_mr_http', { status: r.status }));
+  return (await r.json()) as T;
+}
+const modrinth = new Modrinth(mrRequest);
+
+const pluginsDirOf = (i: Instance): string => path.join(dir(i), 'plugins');
+const backupsDirOf = (i: Instance): string => path.join(dir(i), 'plugin-backups');
+/** Proxies have no Minecraft version to match. */
+const mcOf = (i: Instance): string | null => (i.proxy ? null : i.version);
+const otherPluginDirs = (i: Instance): string[] => instances.filter(x => x.id !== i.id).map(pluginsDirOf);
+
+function mrError(e: unknown, i: Instance): Error {
+  if (e instanceof ModrinthError) {
+    return new Error(e.code === 'no-version'
+      ? tr('m_mr_novers', { engine: ENGINE_LABEL[i.type], version: i.version })
+      : tr('m_mr_nodep', { project: e.project }));
+  }
+  return e instanceof Error ? e : new Error(String(e));
+}
+
+interface JarOnDisk { file: string; size: number; sha512: string; name: string | null; version: string | null }
+
+async function scanJars(i: Instance): Promise<JarOnDisk[]> {
+  const d = pluginsDirOf(i);
+  let names: string[];
+  try { names = fs.readdirSync(d).filter(n => n.toLowerCase().endsWith('.jar')); } catch { return []; }
+  const out: JarOnDisk[] = [];
+  for (const file of names) {
+    const info = describeJar(path.join(d, file));
+    if (info) out.push({ file, size: info.size, sha512: await cachedSha512(path.join(d, file)), name: info.name, version: info.version });
+  }
+  return out;
+}
+
+/** Puts one Modrinth version into the instance, optionally replacing (and backing up) an existing jar. */
+async function installVersion(i: Instance, v: MrVersion, replace?: string): Promise<InstallResult> {
+  const f = primaryFile(v);
+  if (!f?.hashes.sha512) throw new Error(tr('m_mr_nofile'));
+  const pd = pluginsDirOf(i), bd = backupsDirOf(i), newName = safeJarName(f.filename);
+  const target = replace ?? (exists(path.join(pd, newName)) && (await cachedSha512(path.join(pd, newName))) !== f.hashes.sha512.toLowerCase() ? newName : undefined);
+  if (target && (procs[i.id] || starting[i.id])) throw new Error(tr('m_plugins_running'));
+  const entry = target ? backupJar(pd, bd, target) : null;
+  try {
+    const r = await placeJar({
+      file: { url: f.url, filename: f.filename, sha512: f.hashes.sha512, size: f.size }, destDir: pd, searchDirs: otherPluginDirs(i), cacheDir: PLUGIN_CACHE,
+      download: async (url, dest, sha) => { await download(url, dest, { algo: 'sha512', hex: sha }, f.filename); },
+    });
+    if (entry) markReplaced(bd, entry, r.file);
+    const from = r.from === PLUGIN_CACHE ? 'cache' : instances.find(x => pluginsDirOf(x) === r.from)?.name;
+    log(i.id, `[MCDevHub] ${tr('m_mr_installed', { file: r.file, how: r.how === 'copied' ? tr('m_mr_how_copied', { from: from ?? '?' }) : tr(`m_mr_how_${r.how}`) })}\n`);
+    return { file: r.file, how: r.how, from };
+  } catch (e) {
+    if (entry) restoreBackupEntry(pd, bd, entry);
+    throw e;
+  }
+}
+
+async function installedProjectIds(i: Instance): Promise<Set<string>> {
+  const hashes = (await scanJars(i)).map(j => j.sha512);
+  return new Set(Object.values(await modrinth.versionsByHash(hashes)).map(v => v.project_id));
+}
+
+handle('modrinth:search', async (id, query, offset) => {
+  const i = get(id);
+  const r = await modrinth.search(query.trim(), i.type, mcOf(i), offset);
+  return {
+    total: r.total_hits,
+    hits: r.hits.map(h => ({ projectId: h.project_id, slug: h.slug, title: h.title, description: h.description, author: h.author, downloads: h.downloads, license: h.license ?? null, url: `https://modrinth.com/project/${h.slug}`, iconUrl: safeIconUrl(h.icon_url), categories: (h.display_categories ?? []).slice(0, 5), follows: h.follows ?? 0, updated: h.date_modified ?? '' })),
+  };
+});
+
+handle('modrinth:plan', async (id, projectId) => {
+  const i = get(id);
+  const have = await installedProjectIds(i).catch(() => new Set<string>());
+  let items;
+  try { items = await modrinth.plan(projectId, i.type, mcOf(i), have); } catch (e) { throw mrError(e, i); }
+  const projects = await modrinth.projects([...new Set(items.map(x => x.version.project_id))]).catch(() => []);
+  return items.map(({ version, required }): PluginVersionRef => {
+    const f = primaryFile(version);
+    if (!f?.hashes.sha512) throw new Error(tr('m_mr_nofile'));
+    return { versionId: version.id, projectId: version.project_id, title: projects.find(p => p.id === version.project_id)?.title ?? version.name, versionNumber: version.version_number, filename: f.filename, size: f.size, required, iconUrl: safeIconUrl(projects.find(p => p.id === version.project_id)?.icon_url) };
+  });
+});
+
+handle('modrinth:install', async (id, versionIds) => {
+  const i = get(id), results: InstallResult[] = [];
+  for (const vid of versionIds) results.push(await installVersion(i, await modrinth.version(vid)));
+  return results;
+});
+
+handle('modrinth:installed', async (id, check) => {
+  const i = get(id), jars = await scanJars(i);
+  let matches: Record<string, MrVersion> = {}, updates: Record<string, MrVersion> = {};
+  try {
+    matches = await modrinth.versionsByHash(jars.map(j => j.sha512));
+    if (check) updates = await modrinth.updatesByHash(Object.keys(matches), i.type, mcOf(i));
+  } catch (e) { if (check) throw e; }
+  const projects = await modrinth.projects([...new Set(Object.values(matches).map(v => v.project_id))]).catch(() => []);
+  return jars.map((j): InstalledPlugin => {
+    const m = matches[j.sha512], u = updates[j.sha512], p = m ? projects.find(x => x.id === m.project_id) : undefined;
+    return {
+      file: j.file, name: j.name, version: j.version, size: j.size,
+      match: m ? { projectId: m.project_id, slug: p?.slug ?? m.project_id, title: p?.title ?? j.name ?? j.file, versionId: m.id, versionNumber: m.version_number, iconUrl: safeIconUrl(p?.icon_url) } : null,
+      update: m && u && u.id !== m.id && u.date_published > m.date_published ? { versionId: u.id, versionNumber: u.version_number } : null,
+      canRollback: hasRollback(backupsDirOf(i), j.file),
+    };
+  });
+});
+
+handle('modrinth:update', async (id, file) => {
+  const i = get(id);
+  if (procs[id] || starting[id]) throw new Error(tr('m_plugins_running'));
+  const jar = (await scanJars(i)).find(j => j.file === file);
+  if (!jar) throw new Error(tr('m_mr_nofile'));
+  const upd = (await modrinth.updatesByHash([jar.sha512], i.type, mcOf(i)))[jar.sha512];
+  const cur = (await modrinth.versionsByHash([jar.sha512]))[jar.sha512];
+  if (!upd || (cur && upd.id === cur.id)) throw new Error(tr('m_mr_uptodate'));
+  return installVersion(i, upd, jar.file);
+});
+
+handle('modrinth:rollback', async (id, file) => {
+  const i = get(id);
+  if (procs[id] || starting[id]) throw new Error(tr('m_plugins_running'));
+  rollbackJar(pluginsDirOf(i), backupsDirOf(i), file);
 });
 
 handle('plugin:status', (id) => { const i = get(id); return pluginStatus(i.pluginJar, path.join(dir(i), 'plugins')); });

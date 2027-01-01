@@ -54,3 +54,4 @@ The application downloads these from their official sources when you ask for the
 - BungeeCord - https://www.spigotmc.org
 - Zulu JDK - https://www.azul.com/downloads/
 - Aikar's JVM flags (flag set used as a startup preset) - https://docs.papermc.io/paper/aikars-flags
+- Plugins from Modrinth - https://modrinth.com (only plugins you pick in the Plugins tab, downloaded through their public API with an identifying User-Agent and verified against the published SHA-512; each plugin has its own license shown in the search results; project icons are shown straight from cdn.modrinth.com while the Plugins tab is open: they are never stored or bundled, only icons from that host are accepted, and they can be turned off in Settings)

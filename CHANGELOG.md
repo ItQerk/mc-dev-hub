@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Plugin search results look like on Modrinth: icon, description, author, categories, downloads, followers, last update and license. Icons are shown straight from Modrinth's servers (never saved) and can be turned off in **Settings**.
+
 ## [2.5.0] - 2026-12-20
 
 ### Added

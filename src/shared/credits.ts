@@ -26,6 +26,7 @@ export const DOWNLOADED: Credit[] = [
   { name: 'Paper, Folia, Velocity', url: 'https://papermc.io', note: 'PaperMC' },
   { name: 'Purpur', url: 'https://purpurmc.org' },
   { name: 'BungeeCord', url: 'https://www.spigotmc.org', note: 'SpigotMC / md_5' },
+  { name: 'Plugins from Modrinth', url: 'https://modrinth.com', note: 'only the plugins you choose; each has its own license' },
   { name: 'Zulu JDK', url: 'https://www.azul.com/downloads/', note: 'Azul Systems' },
   { name: "Aikar's JVM flags", url: 'https://docs.papermc.io/paper/aikars-flags', note: 'flag set by Aikar' },
 ];

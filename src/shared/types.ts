@@ -53,6 +53,8 @@ export interface AppSettings {
   strictChecksums: boolean;
   /** Show engine logos (loaded from the projects' own servers) */
   engineLogos: boolean;
+  /** Show plugin icons from Modrinth's CDN in the Plugins tab */
+  pluginIcons: boolean;
   /** Sidebar groups, in display order */
   groups: InstanceGroup[];
   /** App version the "What's new" dialog was last shown for */
@@ -122,6 +124,56 @@ export interface PluginStatus {
   path: string;
   build: JarInfo | null;
   deployed: JarInfo | null;
+}
+
+export interface ModrinthHit {
+  projectId: string;
+  slug: string;
+  title: string;
+  description: string;
+  author: string;
+  downloads: number;
+  license: string | null;
+  url: string;
+  iconUrl: string | null;
+  categories: string[];
+  follows: number;
+  /** ISO date of the last change */
+  updated: string;
+}
+
+export interface ModrinthSearch {
+  hits: ModrinthHit[];
+  total: number;
+}
+
+/** One file of an install plan: the requested plugin first, then its required dependencies. */
+export interface PluginVersionRef {
+  versionId: string;
+  projectId: string;
+  title: string;
+  versionNumber: string;
+  filename: string;
+  size: number;
+  required: boolean;
+  iconUrl: string | null;
+}
+
+export interface InstallResult {
+  file: string;
+  how: 'present' | 'copied' | 'downloaded';
+  /** Instance (or "cache") the file was copied from */
+  from?: string;
+}
+
+export interface InstalledPlugin {
+  file: string;
+  name: string | null;
+  version: string | null;
+  size: number;
+  match: { projectId: string; slug: string; title: string; versionId: string; versionNumber: string; iconUrl: string | null } | null;
+  update: { versionId: string; versionNumber: string } | null;
+  canRollback: boolean;
 }
 
 export interface FileEntry {
@@ -206,6 +258,12 @@ export interface InvokeMap {
   'group:stop': [[groupId: string], void];
   'engine:switch': [[id: string, version: string], string];
   'plugin:status': [[id: string], PluginStatus];
+  'modrinth:search': [[id: string, query: string, offset: number], ModrinthSearch];
+  'modrinth:plan': [[id: string, projectId: string], PluginVersionRef[]];
+  'modrinth:install': [[id: string, versionIds: string[]], InstallResult[]];
+  'modrinth:installed': [[id: string, checkUpdates: boolean], InstalledPlugin[]];
+  'modrinth:update': [[id: string, file: string], InstallResult];
+  'modrinth:rollback': [[id: string, file: string], void];
   'backups:list': [[id: string], BackupInfo[]];
   'backups:restore': [[id: string, file: string], void];
   'backups:delete': [[id: string, file: string], void];
