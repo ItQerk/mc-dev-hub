@@ -910,7 +910,7 @@ function inline(text: string): string {
   return esc(text)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
+    .replace(/\[([^\]]+)]\((https:\/\/[^)\s]+)\)/g, '<a class="ext" data-url="$2">$1</a>');
 }
 
 function sectionsHtml(r: ChangelogRelease): string {
@@ -1052,4 +1052,4 @@ addEventListener('drop', e => {
   })();
 });
 
-void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; iconsOn = x.pluginIcons !== false; groups = x.groups ?? []; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);
+void Promise.all([loadLang(), api.invoke('settings:get').then(x => { logos = x.engineLogos; iconsOn = x.pluginIcons; groups = x.groups ?? []; })]).then(refresh).then(() => whatsNew()).catch(() => undefined);
